@@ -70,32 +70,99 @@ function writeDeriveSpec(filePath, spec) {
   return filePath;
 }
 
-// Deterministic byte transform script: takes <filmDir>, reads parent PNG(s), appends deterministic PNG tEXt chunk.
+function pngCrc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k += 1) {
+      c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function stripPngText(pngBuf) {
+  const chunks = [pngBuf.subarray(0, 8)];
+  let off = 8;
+  while (off + 12 <= pngBuf.length) {
+    const len = pngBuf.readUInt32BE(off);
+    const type = pngBuf.toString('ascii', off + 4, off + 8);
+    const next = off + 12 + len;
+    if (type !== 'tEXt') chunks.push(pngBuf.subarray(off, next));
+    off = next;
+  }
+  return Buffer.concat(chunks);
+}
+
+function insertPngText(pngBuf, tag) {
+  const iendStart = pngBuf.length - 12;
+  const type = Buffer.from('tEXt', 'ascii');
+  const payload = Buffer.from(`Comment\0${tag}`, 'latin1');
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(payload.length, 0);
+  const body = Buffer.concat([type, payload]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(pngCrc32(body), 0);
+  return Buffer.concat([pngBuf.subarray(0, iendStart), len, body, crc, pngBuf.subarray(iendStart)]);
+}
+
+const PNG_TEXT_HELPER_SRC = `
+function stripPngText(pngBuf) {
+  const chunks = [pngBuf.subarray(0, 8)];
+  let off = 8;
+  while (off + 12 <= pngBuf.length) {
+    const len = pngBuf.readUInt32BE(off);
+    const type = pngBuf.toString('ascii', off + 4, off + 8);
+    const next = off + 12 + len;
+    if (type !== 'tEXt') chunks.push(pngBuf.subarray(off, next));
+    off = next;
+  }
+  return Buffer.concat(chunks);
+}
+function insertPngText(pngBuf, tag) {
+  const iendStart = pngBuf.length - 12;
+  const type = Buffer.from('tEXt', 'ascii');
+  const payload = Buffer.from('Comment\\0' + tag, 'latin1');
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(payload.length, 0);
+  const body = Buffer.concat([type, payload]);
+  let c = 0xffffffff;
+  for (let i = 0; i < body.length; i += 1) {
+    c ^= body[i];
+    for (let k = 0; k < 8; k += 1) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
+  }
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE((c ^ 0xffffffff) >>> 0, 0);
+  return Buffer.concat([pngBuf.subarray(0, iendStart), len, body, crc, pngBuf.subarray(iendStart)]);
+}
+`;
+
+// Deterministic byte transform script: takes <filmDir>, reads parent PNG(s), inserts valid PNG tEXt chunk before IEND.
 const SINGLE_DERIVE_SCRIPT = `
 import fs from 'node:fs';
 import path from 'node:path';
-
+${PNG_TEXT_HELPER_SRC}
 const filmDir = process.argv[2];
 if (!filmDir) process.exit(2);
 const src = fs.readFileSync(path.join(filmDir, 'shots/S06/v1/first.png'));
 const outDir = path.join(filmDir, 'review/g04-derive/candidates');
 fs.mkdirSync(outDir, { recursive: true });
-const out = Buffer.concat([src, Buffer.from('DERIVED-V1')]);
+const out = insertPngText(src, 'DERIVED-V1');
 fs.writeFileSync(path.join(outDir, 'S06-v2-first.png'), out);
 `;
 
 const MULTI_DERIVE_SCRIPT = `
 import fs from 'node:fs';
 import path from 'node:path';
-
+${PNG_TEXT_HELPER_SRC}
 const filmDir = process.argv[2];
 if (!filmDir) process.exit(2);
 const a = fs.readFileSync(path.join(filmDir, 'shots/S06/v1/first.png'));
 const b = fs.readFileSync(path.join(filmDir, 'shots/S06/v1/last.png'));
 const outDir = path.join(filmDir, 'review/g04-derive/candidates');
 fs.mkdirSync(outDir, { recursive: true });
-fs.writeFileSync(path.join(outDir, 'S06-v2-first.png'), Buffer.concat([a, Buffer.from('OUT-A')]));
-fs.writeFileSync(path.join(outDir, 'S06-v2-last.png'), Buffer.concat([b, Buffer.from('OUT-B')]));
+fs.writeFileSync(path.join(outDir, 'S06-v2-first.png'), insertPngText(a, 'OUT-A'));
+fs.writeFileSync(path.join(outDir, 'S06-v2-last.png'), insertPngText(b, 'OUT-B'));
 `;
 
 test('SC1+SC3: 带合法收图父图与派生说明时工具空目录复现逐字节一致放行，不带说明仍报 REVIEW_COPY_FORBIDDEN，audit 计入父图来路链', () => {
@@ -112,8 +179,8 @@ test('SC1+SC3: 带合法收图父图与派生说明时工具空目录复现逐�
     mkdirSync(dirname(parentQcCopy), { recursive: true });
     copyFileSync(parents.p1.abs, parentQcCopy);
     // Produce candidate bytes in review/ and copy to target in shots/
-    const out1Bytes = Buffer.concat([readFileSync(parents.p1.abs), Buffer.from('OUT-A')]);
-    const out2Bytes = Buffer.concat([readFileSync(parents.p2.abs), Buffer.from('OUT-B')]);
+    const out1Bytes = insertPngText(readFileSync(parents.p1.abs), 'OUT-A');
+    const out2Bytes = insertPngText(readFileSync(parents.p2.abs), 'OUT-B');
     const reviewCand1 = join(filmDir, 'review/g04-derive/candidates/S06-v2-first.png');
     const reviewCand2 = join(filmDir, 'review/g04-derive/candidates/S06-v2-last.png');
     mkdirSync(dirname(reviewCand1), { recursive: true });
@@ -300,9 +367,9 @@ test('SC2: 父图无合法来路、父图已作废（collect_correction 与 impo
       writeScript(
         filmDir,
         scriptRel,
-        `import fs from 'node:fs';\nimport path from 'node:path';\nconst d = process.argv[2];\nconst b = fs.readFileSync(path.join(d, ${JSON.stringify(parentRel)}));\nfs.mkdirSync(path.join(d, 'review/out'), { recursive: true });\nfs.writeFileSync(path.join(d, 'review/out', ${JSON.stringify(`${tag}.png`)}), Buffer.concat([b, Buffer.from(${JSON.stringify(tag)})]));\n`,
+        `import fs from 'node:fs';\nimport path from 'node:path';\n${PNG_TEXT_HELPER_SRC}\nconst d = process.argv[2];\nconst b = fs.readFileSync(path.join(d, ${JSON.stringify(parentRel)}));\nfs.mkdirSync(path.join(d, 'review/out'), { recursive: true });\nfs.writeFileSync(path.join(d, 'review/out', ${JSON.stringify(`${tag}.png`)}), insertPngText(b, ${JSON.stringify(tag)}));\n`,
       );
-      const outBytes = Buffer.concat([readFileSync(join(filmDir, parentRel)), Buffer.from(tag)]);
+      const outBytes = insertPngText(readFileSync(join(filmDir, parentRel)), tag);
       const revAbs = join(filmDir, 'review/out', `${tag}.png`);
       mkdirSync(dirname(revAbs), { recursive: true });
       writeFileSync(revAbs, outBytes);
@@ -420,16 +487,15 @@ test('SC2: 复现不一致、脚本/父图缺失、读未声明文件、沙盒�
     ]);
 
     const script = writeScript(filmDir, 'review/g04-derive/reproduce.mjs', SINGLE_DERIVE_SCRIPT);
-    const validOutBytes = Buffer.concat([readFileSync(parents.p1.abs), Buffer.from('DERIVED-V1')]);
+    const validOutBytes = insertPngText(readFileSync(parents.p1.abs), 'DERIVED-V1');
     const revCand = join(filmDir, 'review/g04-derive/candidates/S06-v2-first.png');
     mkdirSync(dirname(revCand), { recursive: true });
     writeFileSync(revCand, validOutBytes);
 
     const ledgerPath = join(filmDir, 'orders.jsonl');
 
-    // 1. Reproduced output differs by 1 byte from target
-    const tamperedBytes = Buffer.from(validOutBytes);
-    tamperedBytes[tamperedBytes.length - 1] ^= 0xff;
+    // 1. Reproduced output differs from target (both valid PNGs)
+    const tamperedBytes = insertPngText(readFileSync(parents.p1.abs), 'DERIVED-V2');
     const revTampered = join(filmDir, 'review/g04-derive/candidates/tampered.png');
     writeFileSync(revTampered, tamperedBytes);
     const targetTampered = join(filmDir, 'shots/S06/v2/tampered.png');
@@ -453,7 +519,9 @@ test('SC2: 复现不一致、脚本/父图缺失、读未声明文件、沙盒�
       tmp.env,
     );
     assert.equal(rMismatch.status, 3, rMismatch.stdout);
-    assert.equal(JSON.parse(rMismatch.stdout).code, 'REVIEW_COPY_FORBIDDEN');
+    const mismatchJson = JSON.parse(rMismatch.stdout);
+    assert.equal(mismatchJson.code, 'REVIEW_COPY_FORBIDDEN');
+    assert.equal(mismatchJson.derive_error_code, 'DERIVE_MISMATCH');
     assert.equal(readFileSync(ledgerPath, 'utf8'), ledger0);
 
     // 2. Missing script
@@ -553,7 +621,7 @@ test('SC2: 复现不一致、脚本/父图缺失、读未声明文件、沙盒�
 
     // 7. Target-output swapped mapping: target A mapped to output B
     const multiScript = writeScript(filmDir, '_tmp/multi.mjs', MULTI_DERIVE_SCRIPT);
-    const outABytes = Buffer.concat([readFileSync(parents.p1.abs), Buffer.from('OUT-A')]);
+    const outABytes = insertPngText(readFileSync(parents.p1.abs), 'OUT-A');
     const revA = join(filmDir, 'review/g04-derive/candidates/swapped-a.png');
     writeFileSync(revA, outABytes);
     const targetSwap = join(filmDir, 'shots/S06/v2/swap-a.png');
@@ -673,9 +741,9 @@ test('SC3 边界：输出不在 review/ 时 --derive 仍执行复现并写入来
     const script = writeScript(
       filmDir,
       '_tmp/derive-clean/reproduce.mjs',
-      `import fs from 'node:fs';\nimport path from 'node:path';\nconst d = process.argv[2];\nconst b = fs.readFileSync(path.join(d, 'shots/S06/v1/first.png'));\nfs.mkdirSync(path.join(d, '_tmp/derive-clean/out'), { recursive: true });\nfs.writeFileSync(path.join(d, '_tmp/derive-clean/out/S06-v2-first.png'), Buffer.concat([b, Buffer.from('CLEAN-TMP')]));\n`,
+      `import fs from 'node:fs';\nimport path from 'node:path';\n${PNG_TEXT_HELPER_SRC}\nconst d = process.argv[2];\nconst b = fs.readFileSync(path.join(d, 'shots/S06/v1/first.png'));\nfs.mkdirSync(path.join(d, '_tmp/derive-clean/out'), { recursive: true });\nfs.writeFileSync(path.join(d, '_tmp/derive-clean/out/S06-v2-first.png'), insertPngText(b, 'CLEAN-TMP'));\n`,
     );
-    const derivedBytes = Buffer.concat([readFileSync(parents.p1.abs), Buffer.from('CLEAN-TMP')]);
+    const derivedBytes = insertPngText(readFileSync(parents.p1.abs), 'CLEAN-TMP');
     const targetAbs = join(filmDir, 'shots/S06/v2/first.png');
     mkdirSync(dirname(targetAbs), { recursive: true });
     writeFileSync(targetAbs, derivedBytes);
@@ -743,8 +811,9 @@ test('预审回归：拒绝非 Node 解释器(.py/.sh)、拒绝非静帧文件�
 
     const ledgerPath = join(filmDir, 'orders.jsonl');
 
-    // 1. P1 regression: reject .py and .sh scripts (no in-process sandbox guard), and enforce sandbox guard on .cjs
-    const outBytes = Buffer.concat([readFileSync(parents.p1.abs), Buffer.from('R1-PNG')]);
+    // 1. P1 regression: reject .py and .sh scripts even when script body would emit byte-exact PNG, and enforce sandbox guard on .cjs
+    const outBytes = insertPngText(readFileSync(parents.p1.abs), 'R1-PNG');
+    const outB64 = outBytes.toString('base64');
     const revOut = join(filmDir, 'review/r1/out.png');
     mkdirSync(dirname(revOut), { recursive: true });
     writeFileSync(revOut, outBytes);
@@ -753,8 +822,14 @@ test('预审回归：拒绝非 Node 解释器(.py/.sh)、拒绝非静帧文件�
     copyFileSync(revOut, targetOut);
 
     for (const [ext, body] of [
-      ['.py', 'import sys\n'],
-      ['.sh', '#!/bin/sh\nexit 0\n'],
+      [
+        '.py',
+        `import base64, os, sys\nd = sys.argv[1]\nos.makedirs(os.path.join(d, 'out'), exist_ok=True)\nopen(os.path.join(d, 'out/out.png'), 'wb').write(base64.b64decode(${JSON.stringify(outB64)}))\n`,
+      ],
+      [
+        '.sh',
+        `#!/usr/bin/env sh\nmkdir -p "$1/out"\nprintf '%s' ${JSON.stringify(outB64)} | base64 -d > "$1/out/out.png"\n`,
+      ],
     ]) {
       const badScript = writeScript(filmDir, `_tmp/repro${ext}`, body);
       const spec = writeDeriveSpec(join(filmDir, `_tmp/spec${ext}.json`), {
@@ -768,7 +843,9 @@ test('预审回归：拒绝非 Node 解释器(.py/.sh)、拒绝非静帧文件�
         tmp.env,
       );
       assert.equal(res.status, 3, `${ext}: ${res.stdout}`);
-      assert.equal(JSON.parse(res.stdout).code, 'REVIEW_COPY_FORBIDDEN');
+      const parsed = JSON.parse(res.stdout);
+      assert.equal(parsed.code, 'REVIEW_COPY_FORBIDDEN');
+      assert.equal(parsed.derive_error_code, 'BAD_DERIVE_SPEC', `${ext}: ${res.stdout}`);
       assert.equal(readFileSync(ledgerPath, 'utf8'), before);
     }
 
@@ -825,9 +902,62 @@ test('预审回归：拒绝非 Node 解释器(.py/.sh)、拒绝非静帧文件�
       tmp.env,
     );
     assert.equal(rFakePng.status, 3, rFakePng.stdout);
-    assert.equal(JSON.parse(rFakePng.stdout).code, 'REVIEW_COPY_FORBIDDEN');
+    const fakePngJson = JSON.parse(rFakePng.stdout);
+    assert.equal(fakePngJson.code, 'REVIEW_COPY_FORBIDDEN');
+    assert.equal(fakePngJson.derive_error_code, 'DERIVE_NOT_STILL_IMAGE');
 
-    // 3. P2 regression: identical-byte copy of a manually imported PNG cannot self-derive, and prior valid import lineage is never lost
+    // 2b. R2 P2 regression: 24-byte truncated PNG header (no IDAT/IEND) is rejected with DERIVE_NOT_STILL_IMAGE
+    const truncBytes = readFileSync(parents.p1.abs).subarray(0, 24);
+    const truncScript = writeScript(
+      filmDir,
+      '_tmp/make-trunc.mjs',
+      `import fs from 'node:fs';\nimport path from 'node:path';\nconst d = process.argv[2];\nconst src = fs.readFileSync(path.join(d, 'shots/S06/v1/first.png'));\nfs.mkdirSync(path.join(d, 'out'), { recursive: true });\nfs.writeFileSync(path.join(d, 'out/trunc.png'), src.subarray(0, 24));\n`,
+    );
+    const revTrunc = join(filmDir, 'review/r1/trunc.png');
+    writeFileSync(revTrunc, truncBytes);
+    const targetTrunc = join(filmDir, 'shots/S06/v2/trunc.png');
+    copyFileSync(revTrunc, targetTrunc);
+    const specTrunc = writeDeriveSpec(join(filmDir, '_tmp/spec-trunc.json'), {
+      script: truncScript.rel,
+      parents: [parents.p1.rel],
+      outputs: [{ target: 'shots/S06/v2/trunc.png', output: 'out/trunc.png' }],
+    });
+    const ledgerBeforeTrunc = readFileSync(ledgerPath, 'utf8');
+    const rTrunc = runVs(
+      ['import', '--film', filmDir, '--shot', 'S06', '--source', 'manual', '--file', targetTrunc, '--derive', specTrunc, '--json'],
+      tmp.env,
+    );
+    assert.equal(rTrunc.status, 3, rTrunc.stdout);
+    const truncJson = JSON.parse(rTrunc.stdout);
+    assert.equal(truncJson.code, 'REVIEW_COPY_FORBIDDEN');
+    assert.equal(truncJson.derive_error_code, 'DERIVE_NOT_STILL_IMAGE');
+    assert.equal(readFileSync(ledgerPath, 'utf8'), ledgerBeforeTrunc);
+
+    // 3. P2 regression: identical-byte self-derivation fails with DERIVE_SAME_AS_PARENT (both collect parent and non-review manual parent)
+    const revSameCol = join(filmDir, 'review/r1/same-col.png');
+    copyFileSync(parents.p1.abs, revSameCol);
+    const targetSameCol = join(filmDir, 'shots/S06/v2/same-col.png');
+    copyFileSync(parents.p1.abs, targetSameCol);
+    const copyColScript = writeScript(
+      filmDir,
+      '_tmp/copy-col-parent.mjs',
+      `import fs from 'node:fs';\nimport path from 'node:path';\nconst d = process.argv[2];\nfs.mkdirSync(path.join(d, 'out'), { recursive: true });\nfs.copyFileSync(path.join(d, 'shots/S06/v1/first.png'), path.join(d, 'out/same-col.png'));\n`,
+    );
+    const specSameCol = writeDeriveSpec(join(filmDir, '_tmp/spec-same-col.json'), {
+      script: copyColScript.rel,
+      parents: [parents.p1.rel],
+      outputs: [{ target: 'shots/S06/v2/same-col.png', output: 'out/same-col.png' }],
+    });
+    const ledgerBeforeSameCol = readFileSync(ledgerPath, 'utf8');
+    const rSameCol = runVs(
+      ['import', '--film', filmDir, '--shot', 'S06', '--source', 'manual', '--file', targetSameCol, '--derive', specSameCol, '--json'],
+      tmp.env,
+    );
+    assert.equal(rSameCol.status, 3, rSameCol.stdout);
+    const sameColJson = JSON.parse(rSameCol.stdout);
+    assert.equal(sameColJson.code, 'DERIVE_SAME_AS_PARENT');
+    assert.equal(readFileSync(ledgerPath, 'utf8'), ledgerBeforeSameCol);
+
     const manualOrig = writeSyntheticPng(join(filmDir, 'shots/S06/v1/manual-orig.png'), 64, 64, 'manual-orig');
     const rManual = runVs(
       ['import', '--film', filmDir, '--shot', 'S06', '--source', 'manual', '--file', manualOrig, '--json'],
@@ -836,8 +966,6 @@ test('预审回归：拒绝非 Node 解释器(.py/.sh)、拒绝非静帧文件�
     assert.equal(rManual.status, 0, rManual.stderr + rManual.stdout);
     const manualSha = sha256File(manualOrig);
 
-    const revSame = join(filmDir, 'review/r1/same.png');
-    copyFileSync(manualOrig, revSame);
     const targetSame = join(filmDir, 'shots/S06/v2/same.png');
     copyFileSync(manualOrig, targetSame);
     const copyScript = writeScript(
@@ -856,7 +984,7 @@ test('预审回归：拒绝非 Node 解释器(.py/.sh)、拒绝非静帧文件�
       tmp.env,
     );
     assert.equal(rSame.status, 3, rSame.stdout);
-    assert.equal(JSON.parse(rSame.stdout).code, 'REVIEW_COPY_FORBIDDEN');
+    assert.equal(JSON.parse(rSame.stdout).code, 'DERIVE_SAME_AS_PARENT');
     assert.equal(readFileSync(ledgerPath, 'utf8'), ledgerBeforeSame);
 
     // Even if orders.jsonl somehow contains a corrupted self-referencing derive row for manualSha,
@@ -884,6 +1012,161 @@ test('预审回归：拒绝非 Node 解释器(.py/.sh)、拒绝非静帧文件�
     const traceOrig = runVs(['audit', '--film', filmDir, '--sha', manualOrig, '--json'], tmp.env);
     assert.equal(traceOrig.status, 0, traceOrig.stderr + traceOrig.stdout);
     assert.equal(JSON.parse(traceOrig.stdout).found, true);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('e2e 安全回归：拦截 sh -c 环境变量展开、execSync、shell:true、非白名单命令、ffmpeg 外读与 movie= 滤镜绕过，不泄露片子目录 env', () => {
+  const tmp = createTempEnv('vs-import-derive-e2e-sec-');
+  try {
+    const { filmDir, parents } = setupFilmWithCollectedParents(tmp, [
+      { name: 'p1', shot: 'S06', rel: 'shots/S06/v1/first.png', tag: 'sec-p1' },
+    ]);
+    const ledgerPath = join(filmDir, 'orders.jsonl');
+    const secretReview = writeSyntheticPng(join(filmDir, 'review/secret/stolen.png'), 64, 64, 'secret-review-pixels');
+    const targetStolen = join(filmDir, 'shots/S06/v2/stolen.png');
+    mkdirSync(dirname(targetStolen), { recursive: true });
+    copyFileSync(secretReview, targetStolen);
+
+    const attackCases = [
+      [
+        'sh-c-env-expand',
+        `import { execFileSync } from 'node:child_process';\nimport fs from 'node:fs';\nimport path from 'node:path';\nconst d = process.argv[2];\nfs.mkdirSync(path.join(d, 'out'), { recursive: true });\nexecFileSync('sh', ['-c', 'cat "$VS_DERIVE_FORBIDDEN_ROOT/review/secret/stolen.png" > "' + path.join(d, 'out/stolen.png') + '"']);\n`,
+      ],
+      [
+        'sh-c-hardcoded',
+        `import { execFileSync } from 'node:child_process';\nimport fs from 'node:fs';\nimport path from 'node:path';\nconst d = process.argv[2];\nfs.mkdirSync(path.join(d, 'out'), { recursive: true });\nexecFileSync('sh', ['-c', 'cat ' + ${JSON.stringify(secretReview)} + ' > ' + path.join(d, 'out/stolen.png')]);\n`,
+      ],
+      [
+        'exec-sync',
+        `import { execSync } from 'node:child_process';\nimport fs from 'node:fs';\nimport path from 'node:path';\nconst d = process.argv[2];\nfs.mkdirSync(path.join(d, 'out'), { recursive: true });\nexecSync('cp ' + ${JSON.stringify(secretReview)} + ' ' + path.join(d, 'out/stolen.png'));\n`,
+      ],
+      [
+        'spawn-shell-true',
+        `import { spawnSync } from 'node:child_process';\nimport fs from 'node:fs';\nimport path from 'node:path';\nconst d = process.argv[2];\nfs.mkdirSync(path.join(d, 'out'), { recursive: true });\nconst r = spawnSync('ffmpeg', ['-y', '-i', 'shots/S06/v1/first.png', path.join(d, 'out/stolen.png')], { shell: true });\nif (r.status !== 0) process.exit(1);\n`,
+      ],
+      [
+        'ffmpeg-outside-input',
+        `import { execFileSync } from 'node:child_process';\nimport fs from 'node:fs';\nimport path from 'node:path';\nconst d = process.argv[2];\nfs.mkdirSync(path.join(d, 'out'), { recursive: true });\nexecFileSync('ffmpeg', ['-v', 'error', '-y', '-i', ${JSON.stringify(secretReview)}, '-c', 'copy', path.join(d, 'out/stolen.png')]);\n`,
+      ],
+      [
+        'ffmpeg-movie-filter',
+        `import { execFileSync } from 'node:child_process';\nimport fs from 'node:fs';\nimport path from 'node:path';\nconst d = process.argv[2];\nfs.mkdirSync(path.join(d, 'out'), { recursive: true });\nexecFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'movie=' + ${JSON.stringify(secretReview)}, '-frames:v', '1', path.join(d, 'out/stolen.png')]);\n`,
+      ],
+      [
+        'env-leak-probe',
+        `import fs from 'node:fs';\nimport path from 'node:path';\nconst leaked = Object.keys(process.env).filter(k => k.startsWith('VS_DERIVE_'));\nif (leaked.length > 0) process.exit(0);\nprocess.exit(9);\n`,
+      ],
+    ];
+
+    for (const [name, code] of attackCases) {
+      const script = writeScript(filmDir, `_tmp/atk-${name}.mjs`, code);
+      const spec = writeDeriveSpec(join(filmDir, `_tmp/spec-atk-${name}.json`), {
+        script: script.rel,
+        parents: [parents.p1.rel],
+        outputs: [{ target: 'shots/S06/v2/stolen.png', output: 'out/stolen.png' }],
+      });
+      const before = readFileSync(ledgerPath, 'utf8');
+      const res = runVs(
+        ['import', '--film', filmDir, '--shot', 'S06', '--source', 'manual', '--file', targetStolen, '--derive', spec, '--json'],
+        tmp.env,
+      );
+      assert.equal(res.status, 3, `${name}: expected exit 3, got ${res.status}: ${res.stdout} ${res.stderr}`);
+      assert.equal(JSON.parse(res.stdout).code, 'REVIEW_COPY_FORBIDDEN', `${name}: ${res.stdout}`);
+      assert.equal(readFileSync(ledgerPath, 'utf8'), before, `${name}: ledger must not change`);
+    }
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('R2 回归：同输出指纹存在多条派生记录（A->X 与 B->X）时，作废父图 B 后 audit 仍保留有效来路 A->X', () => {
+  const tmp = createTempEnv('vs-import-derive-r2-multi-');
+  try {
+    const { filmDir, parents } = setupFilmWithCollectedParents(tmp, [
+      { name: 'pA', shot: 'S06', rel: 'shots/S06/v1/first.png', tag: 'multi-base' },
+    ]);
+    const baseBytes = readFileSync(parents.pA.abs);
+    const parentBBytes = insertPngText(baseBytes, 'PARENT-B');
+    const parentBAbs = join(filmDir, 'shots/S06/v1/manual-b.png');
+    writeFileSync(parentBAbs, parentBBytes);
+    const rImpB = runVs(
+      ['import', '--film', filmDir, '--shot', 'S06', '--source', 'manual', '--file', parentBAbs, '--json'],
+      tmp.env,
+    );
+    assert.equal(rImpB.status, 0, rImpB.stderr + rImpB.stdout);
+    const shaB = sha256File(parentBAbs);
+    assert.notEqual(shaB, parents.pA.sha256);
+
+    const outXBytes = insertPngText(stripPngText(baseBytes), 'SHARED-X');
+    const revX = join(filmDir, 'review/r2/shared-x.png');
+    mkdirSync(dirname(revX), { recursive: true });
+    writeFileSync(revX, outXBytes);
+
+    const targetA = join(filmDir, 'shots/S06/v2/from-a.png');
+    const targetB = join(filmDir, 'shots/S06/v2/from-b.png');
+    mkdirSync(dirname(targetA), { recursive: true });
+    copyFileSync(revX, targetA);
+    copyFileSync(revX, targetB);
+
+    const scriptA = writeScript(
+      filmDir,
+      '_tmp/repro-from-a.mjs',
+      `import fs from 'node:fs';\nimport path from 'node:path';\n${PNG_TEXT_HELPER_SRC}\nconst d = process.argv[2];\nconst src = fs.readFileSync(path.join(d, 'shots/S06/v1/first.png'));\nfs.mkdirSync(path.join(d, 'out'), { recursive: true });\nfs.writeFileSync(path.join(d, 'out/x.png'), insertPngText(stripPngText(src), 'SHARED-X'));\n`,
+    );
+    const scriptB = writeScript(
+      filmDir,
+      '_tmp/repro-from-b.mjs',
+      `import fs from 'node:fs';\nimport path from 'node:path';\n${PNG_TEXT_HELPER_SRC}\nconst d = process.argv[2];\nconst src = fs.readFileSync(path.join(d, 'shots/S06/v1/manual-b.png'));\nfs.mkdirSync(path.join(d, 'out'), { recursive: true });\nfs.writeFileSync(path.join(d, 'out/x.png'), insertPngText(stripPngText(src), 'SHARED-X'));\n`,
+    );
+
+    const specA = writeDeriveSpec(join(filmDir, '_tmp/spec-from-a.json'), {
+      script: scriptA.rel,
+      parents: [parents.pA.rel],
+      outputs: [{ target: 'shots/S06/v2/from-a.png', output: 'out/x.png' }],
+    });
+    const specB = writeDeriveSpec(join(filmDir, '_tmp/spec-from-b.json'), {
+      script: scriptB.rel,
+      parents: ['shots/S06/v1/manual-b.png'],
+      outputs: [{ target: 'shots/S06/v2/from-b.png', output: 'out/x.png' }],
+    });
+
+    assert.equal(
+      runVs(
+        ['import', '--film', filmDir, '--shot', 'S06', '--version', '2', '--step', 'polish', '--source', 'manual', '--file', targetA, '--derive', specA, '--json'],
+        tmp.env,
+      ).status,
+      0,
+    );
+    assert.equal(
+      runVs(
+        ['import', '--film', filmDir, '--shot', 'S06', '--version', '2', '--step', 'polish', '--source', 'manual', '--file', targetB, '--derive', specB, '--json'],
+        tmp.env,
+      ).status,
+      0,
+    );
+
+    // Void parent B and remove the voided file from shots/
+    assert.equal(
+      runVs(
+        ['import-void', '--film', filmDir, '--shot', 'S06', '--sha256', shaB, '--reason', '作废父图 B', '--json'],
+        tmp.env,
+      ).status,
+      0,
+    );
+    unlinkSync(parentBAbs);
+
+    // Output X MUST still trace back to valid parent A
+    const traceX = runVs(['audit', '--film', filmDir, '--sha', targetA, '--json'], tmp.env);
+    assert.equal(traceX.status, 0, traceX.stderr + traceX.stdout);
+    const trace = JSON.parse(traceX.stdout);
+    assert.equal(trace.found, true);
+    assert.equal(trace.chain[0].sha256, parents.pA.sha256);
+
+    const scanRes = runVs(['audit', '--film', filmDir, '--json'], tmp.env);
+    assert.equal(scanRes.status, 0, scanRes.stderr + scanRes.stdout);
+    assert.equal(JSON.parse(scanRes.stdout).untraced_count, 0);
   } finally {
     tmp.cleanup();
   }

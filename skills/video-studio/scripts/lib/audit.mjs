@@ -1740,6 +1740,7 @@ export function buildLineageIndex(orders) {
   const bySha = new Map();
   const directReceipts = new Map();
   const priorNonDerive = new Map();
+  const deriveCandidatesBySha = new Map();
   let hasAnyImportDerive = false;
   for (const rec of orders) {
     if (!rec || typeof rec !== 'object') continue;
@@ -1787,6 +1788,8 @@ export function buildLineageIndex(orders) {
       };
       if (deriveMeta) {
         hasAnyImportDerive = true;
+        if (!deriveCandidatesBySha.has(sha)) deriveCandidatesBySha.set(sha, []);
+        deriveCandidatesBySha.get(sha).push(entry);
       } else {
         priorNonDerive.set(sha, entry);
       }
@@ -1798,26 +1801,45 @@ export function buildLineageIndex(orders) {
   }
   if (hasAnyImportDerive) {
     const grounded = new Set();
+    const groundedDeriveWinner = new Map();
     for (const [sha, entry] of bySha.entries()) {
       if (!entry._hasImportDerive) grounded.add(sha);
+    }
+    for (const sha of priorNonDerive.keys()) {
+      grounded.add(sha);
     }
     let changed = true;
     while (changed) {
       changed = false;
-      for (const [sha, entry] of bySha.entries()) {
-        if (grounded.has(sha) || !entry._hasImportDerive || !entry._deriveValid) continue;
-        const allParentsGrounded =
-          Array.isArray(entry.input_shas) &&
-          entry.input_shas.length > 0 &&
-          entry.input_shas.every((pSha) => pSha !== sha && !revoked.has(pSha) && grounded.has(pSha));
-        if (allParentsGrounded) {
-          grounded.add(sha);
-          changed = true;
+      for (const [sha, candidates] of deriveCandidatesBySha.entries()) {
+        let winner = null;
+        for (const cand of candidates) {
+          if (!cand._deriveValid) continue;
+          const allParentsGrounded =
+            Array.isArray(cand.input_shas) &&
+            cand.input_shas.length > 0 &&
+            cand.input_shas.every((pSha) => pSha !== sha && !revoked.has(pSha) && grounded.has(pSha));
+          if (allParentsGrounded) winner = cand;
+        }
+        if (winner) {
+          const prevWinner = groundedDeriveWinner.get(sha);
+          if (prevWinner !== winner) {
+            groundedDeriveWinner.set(sha, winner);
+            changed = true;
+          }
+          if (!grounded.has(sha)) {
+            grounded.add(sha);
+            changed = true;
+          }
         }
       }
     }
     for (const [sha, entry] of [...bySha.entries()]) {
-      if (entry._hasImportDerive && !grounded.has(sha)) {
+      if (!entry._hasImportDerive) continue;
+      const winner = groundedDeriveWinner.get(sha);
+      if (winner) {
+        bySha.set(sha, winner);
+      } else {
         const prior = priorNonDerive.get(sha) || directReceipts.get(sha);
         if (prior) bySha.set(sha, prior);
         else bySha.delete(sha);

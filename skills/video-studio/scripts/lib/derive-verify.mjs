@@ -18,6 +18,7 @@ import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { inflateSync } from 'node:zlib';
 import { EXIT_CODES, VsError } from './paths.mjs';
 
 const SHA256_RE = /^[0-9a-f]{64}$/i;
@@ -29,49 +30,103 @@ const DEFAULT_TIMEOUT_MS = 120_000;
 const VERIFIED_PROOFS = new WeakSet();
 
 function readPngDimensions(buf) {
-  if (buf.length < 24) return null;
+  if (buf.length < 33) return null;
   if (
     buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47 ||
     buf[4] !== 0x0d || buf[5] !== 0x0a || buf[6] !== 0x1a || buf[7] !== 0x0a
   ) {
     return null;
   }
-  if (buf.toString('ascii', 12, 16) !== 'IHDR') return null;
-  const width = buf.readUInt32BE(16);
-  const height = buf.readUInt32BE(20);
-  return width > 0 && height > 0 ? { width, height } : null;
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let sawIhdr = false;
+  let sawIend = false;
+  const idatChunks = [];
+  while (offset + 12 <= buf.length) {
+    const len = buf.readUInt32BE(offset);
+    const type = buf.toString('ascii', offset + 4, offset + 8);
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + len;
+    const nextOffset = dataEnd + 4;
+    if (nextOffset > buf.length) return null;
+    if (!sawIhdr) {
+      if (type !== 'IHDR' || len !== 13) return null;
+      width = buf.readUInt32BE(dataStart);
+      height = buf.readUInt32BE(dataStart + 4);
+      const bitDepth = buf[dataStart + 8];
+      const colorType = buf[dataStart + 9];
+      if (width <= 0 || height <= 0) return null;
+      if (![1, 2, 4, 8, 16].includes(bitDepth) || ![0, 2, 3, 4, 6].includes(colorType)) return null;
+      sawIhdr = true;
+    } else if (type === 'IDAT') {
+      if (len > 0) idatChunks.push(buf.subarray(dataStart, dataEnd));
+    } else if (type === 'IEND') {
+      if (len !== 0 || nextOffset !== buf.length) return null;
+      sawIend = true;
+      offset = nextOffset;
+      break;
+    }
+    offset = nextOffset;
+  }
+  if (!sawIhdr || !sawIend || offset !== buf.length || idatChunks.length === 0) return null;
+  try {
+    const raw = inflateSync(Buffer.concat(idatChunks));
+    if (!raw || raw.length === 0) return null;
+  } catch {
+    return null;
+  }
+  return { width, height };
 }
 
 function readJpegDimensions(buf) {
-  if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return null;
+  if (buf.length < 12 || buf[0] !== 0xff || buf[1] !== 0xd8) return null;
   let offset = 2;
+  let dims = null;
+  let sawSos = false;
   while (offset + 4 <= buf.length) {
     while (offset < buf.length && buf[offset] === 0xff) offset += 1;
     if (offset >= buf.length) break;
     const marker = buf[offset++];
-    if (marker === 0xd9 || marker === 0xda) break;
-    if (offset + 2 > buf.length) break;
+    if (marker === 0xd9) break;
+    if (marker === 0xda) {
+      sawSos = true;
+      break;
+    }
+    if (offset + 2 > buf.length) return null;
     const segLen = buf.readUInt16BE(offset);
-    if (segLen < 2 || offset + segLen > buf.length) break;
+    if (segLen < 2 || offset + segLen > buf.length) return null;
     if (
-      (marker >= 0xc0 && marker <= 0xc3) ||
-      (marker >= 0xc5 && marker <= 0xc7) ||
-      (marker >= 0xc9 && marker <= 0xcb) ||
-      (marker >= 0xcd && marker <= 0xcf)
+      !dims &&
+      ((marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf))
     ) {
-      if (offset + 7 > buf.length) break;
+      if (offset + 7 > buf.length) return null;
       const height = buf.readUInt16BE(offset + 3);
       const width = buf.readUInt16BE(offset + 5);
-      return width > 0 && height > 0 ? { width, height } : null;
+      if (width > 0 && height > 0) dims = { width, height };
     }
     offset += segLen;
   }
-  return null;
+  if (!dims || !sawSos) return null;
+  // Require EOI (FF D9) after SOS so truncated JPEGs are rejected
+  let hasEoi = false;
+  for (let i = buf.length - 2; i >= offset; i -= 1) {
+    if (buf[i] === 0xff && buf[i + 1] === 0xd9) {
+      hasEoi = true;
+      break;
+    }
+  }
+  return hasEoi ? dims : null;
 }
 
 function readWebpDimensions(buf) {
   if (buf.length < 30) return null;
   if (buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WEBP') return null;
+  const riffSize = buf.readUInt32LE(4);
+  if (riffSize + 8 > buf.length || riffSize < 22) return null;
   const chunk = buf.toString('ascii', 12, 16);
   if (chunk === 'VP8X') {
     const width = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
@@ -231,7 +286,7 @@ function collectVoidedShas(rawOrders, orders) {
   return { voidedByCorrection, voidedByImportVoid };
 }
 
-function buildSandboxEnv(sandboxRoot, sandboxWork, sandboxHome, sandboxTmp, realDir, rawDir, realSpec) {
+function buildSandboxEnv(sandboxRoot, sandboxHome, sandboxTmp) {
   const env = {
     PATH: process.env.PATH || '',
     HOME: sandboxHome,
@@ -239,12 +294,6 @@ function buildSandboxEnv(sandboxRoot, sandboxWork, sandboxHome, sandboxTmp, real
     TEMP: sandboxTmp,
     TMP: sandboxTmp,
     VS_DERIVE_SANDBOX_ROOT: sandboxRoot,
-    VS_DERIVE_SANDBOX_WORK: sandboxWork,
-    VS_DERIVE_FORBIDDEN_ROOT: realDir,
-    VS_DERIVE_FORBIDDEN_ROOT_RAW: rawDir,
-    VS_DERIVE_FORBIDDEN_SPEC: realSpec,
-    PYTHONDONTWRITEBYTECODE: '1',
-    PYTHONNOUSERSITE: '1',
   };
   for (const key of ['LANG', 'LC_ALL', 'TZ']) {
     if (process.env[key]) env[key] = process.env[key];
@@ -257,7 +306,33 @@ function buildSandboxEnv(sandboxRoot, sandboxWork, sandboxHome, sandboxTmp, real
   return env;
 }
 
-function runSandboxScript({ ext, sandboxScriptAbs, sandboxWork, env, timeoutMs }) {
+function seatbeltQuote(str) {
+  return `"${String(str).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
+function buildDarwinSeatbeltProfile({ sandboxRoot, realDir, realSpec, netCounter }) {
+  const denyReads = [`(subpath ${seatbeltQuote(realDir)})`];
+  if (realSpec && !isSameOrInsideDir(realDir, realSpec)) {
+    denyReads.push(`(literal ${seatbeltQuote(realSpec)})`);
+  }
+  const allowWrites = [
+    `(subpath ${seatbeltQuote(sandboxRoot)})`,
+    '(literal "/dev/null")',
+  ];
+  if (netCounter) {
+    allowWrites.push(`(literal ${seatbeltQuote(netCounter)})`);
+  }
+  return [
+    '(version 1)',
+    '(allow default)',
+    '(deny network*)',
+    `(deny file-read* ${denyReads.join(' ')})`,
+    '(deny file-write*)',
+    `(allow file-write* ${allowWrites.join(' ')})`,
+  ].join('\n');
+}
+
+function runSandboxScript({ ext, sandboxRoot, sandboxScriptAbs, sandboxWork, realDir, realSpec, env, timeoutMs }) {
   if (!ALLOWED_SCRIPT_EXTS.has(ext)) {
     throw new VsError(
       EXIT_CODES.RULE_REJECTED,
@@ -265,14 +340,42 @@ function runSandboxScript({ ext, sandboxScriptAbs, sandboxWork, env, timeoutMs }
       `派生脚本仅支持已落实沙盒隔离的 Node 脚本（${[...ALLOWED_SCRIPT_EXTS].join('/')}），当前：${ext}`,
     );
   }
-  const selfUrl = pathToFileURL(fileURLToPath(import.meta.url)).href;
-  const guardOpt = `--import ${selfUrl}?sandbox-guard`;
-  const runEnv = { ...env };
-  runEnv.NODE_OPTIONS = runEnv.NODE_OPTIONS ? `${runEnv.NODE_OPTIONS} ${guardOpt}` : guardOpt;
+  const selfFile = realpathSync(fileURLToPath(import.meta.url));
+  const pathsFile = realpathSync(join(dirname(selfFile), 'paths.mjs'));
+  const readAllows = [sandboxRoot, selfFile, pathsFile];
+  const writeAllows = [sandboxRoot];
+  const netCounter =
+    env.VIDEO_STUDIO_REHEARSE_OFFLINE === '1' && env.VIDEO_STUDIO_NETWORK_COUNTER
+      ? resolve(env.VIDEO_STUDIO_NETWORK_COUNTER)
+      : null;
+  if (netCounter) {
+    const rehearseFile = join(dirname(selfFile), 'rehearse-offline.mjs');
+    if (existsSync(rehearseFile)) readAllows.push(realpathSync(rehearseFile));
+    writeAllows.push(netCounter);
+  }
 
-  const res = spawnSync(process.execPath, [sandboxScriptAbs, sandboxWork], {
+  const nodeArgs = [
+    '--permission',
+    ...readAllows.map((p) => `--allow-fs-read=${p}`),
+    ...writeAllows.map((p) => `--allow-fs-write=${p}`),
+    '--allow-child-process',
+    '--import',
+    `${pathToFileURL(selfFile).href}?sandbox-guard`,
+    sandboxScriptAbs,
+    sandboxWork,
+  ];
+
+  let cmd = process.execPath;
+  let args = nodeArgs;
+  if (process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec')) {
+    const profile = buildDarwinSeatbeltProfile({ sandboxRoot, realDir, realSpec, netCounter });
+    cmd = '/usr/bin/sandbox-exec';
+    args = ['-p', profile, process.execPath, ...nodeArgs];
+  }
+
+  const res = spawnSync(cmd, args, {
     cwd: sandboxWork,
-    env: runEnv,
+    env,
     encoding: 'utf8',
     timeout: timeoutMs,
     maxBuffer: 20 * 1024 * 1024,
@@ -659,8 +762,17 @@ export function verifyDerivedImport(
       copyFileSync(parent.abs, dst);
     }
 
-    const env = buildSandboxEnv(sandboxRoot, sandboxWork, sandboxHome, sandboxTmp, realDir, dir, realSpec);
-    runSandboxScript({ ext: scriptExt, sandboxScriptAbs, sandboxWork, env, timeoutMs });
+    const env = buildSandboxEnv(sandboxRoot, sandboxHome, sandboxTmp);
+    runSandboxScript({
+      ext: scriptExt,
+      sandboxRoot,
+      sandboxScriptAbs,
+      sandboxWork,
+      realDir,
+      realSpec,
+      env,
+      timeoutMs,
+    });
 
     if (hasSymlinkSegment(sandboxWork, matchedOutput.output)) {
       throw new VsError(
@@ -745,17 +857,41 @@ export function verifyDerivedImport(
 // ============================================================================
 // Sandbox Guard Preload (only active when loaded with ?sandbox-guard in child)
 // ============================================================================
+const ALLOWED_CHILD_BINS = new Set(['ffmpeg', 'ffprobe', 'magick', 'convert']);
+const FORBIDDEN_CHILD_ARG_RE =
+  /[\$`]|(?:^|[,;:\s])(?:https?|ftp|ftps|sftp|tcp|udp|rtp|rtsp|rtmp|hls|concat|subfile|pipe|crypto|data|fd):|(?:^|[,;\s])(?:a?movie|sendcmd|asendcmd|zmq|azmq|lut3d|haldclut|subtitles|ass)\s*=|(?:^|[\s])@/i;
+const FORBIDDEN_CHILD_FLAGS = new Set([
+  '-filter_script',
+  '-filter_script:v',
+  '-filter_script:a',
+  '-filter_complex_script',
+  '-fpre',
+  '-vpre',
+  '-apre',
+  '-spre',
+  '-passlogfile',
+  '-progress',
+  '-sdp_file',
+  '-vstats_file',
+]);
+
 function installSandboxGuard() {
   const sandboxRoot = process.env.VS_DERIVE_SANDBOX_ROOT;
+  delete process.env.VS_DERIVE_SANDBOX_ROOT;
   if (!sandboxRoot) return;
   const rawExistsSync = fs.existsSync.bind(fs);
   const rawRealpathSync = fs.realpathSync.bind(fs);
   const realSandboxRoot = rawRealpathSync(resolve(sandboxRoot));
-  const forbiddenRoots = [
-    process.env.VS_DERIVE_FORBIDDEN_ROOT,
-    process.env.VS_DERIVE_FORBIDDEN_ROOT_RAW,
-    process.env.VS_DERIVE_FORBIDDEN_SPEC,
-  ].filter(Boolean);
+  const cleanChildEnv = Object.freeze({
+    PATH: process.env.PATH || '',
+    HOME: join(realSandboxRoot, 'home'),
+    TMPDIR: join(realSandboxRoot, 'tmp'),
+    TEMP: join(realSandboxRoot, 'tmp'),
+    TMP: join(realSandboxRoot, 'tmp'),
+    ...(process.env.LANG ? { LANG: process.env.LANG } : {}),
+    ...(process.env.LC_ALL ? { LC_ALL: process.env.LC_ALL } : {}),
+    ...(process.env.TZ ? { TZ: process.env.TZ } : {}),
+  });
   const netCounter = process.env.VIDEO_STUDIO_NETWORK_COUNTER
     ? resolve(process.env.VIDEO_STUDIO_NETWORK_COUNTER)
     : null;
@@ -793,14 +929,6 @@ function installSandboxGuard() {
     const abs = resolve(str);
     if (netCounter && abs === netCounter) return;
     const real = resolveWithNearestReal(str);
-    for (const bad of forbiddenRoots) {
-      if (isSameOrInsideDir(bad, abs) || isSameOrInsideDir(bad, real)) {
-        throw Object.assign(
-          new Error(`DERIVE_SANDBOX_FORBIDDEN: 沙盒脚本禁止通过 ${op} 访问片子目录或说明文件（${str}）`),
-          { code: 'ERR_DERIVE_SANDBOX' },
-        );
-      }
-    }
     if (!isSameOrInsideDir(realSandboxRoot, real) && !isSameOrInsideDir(realSandboxRoot, abs)) {
       throw Object.assign(
         new Error(`DERIVE_SANDBOX_FORBIDDEN: 沙盒脚本禁止通过 ${op} 访问空目录以外路径（${str}）`),
@@ -809,32 +937,60 @@ function installSandboxGuard() {
     }
   }
 
-  function assertAllowedChildArg(arg, cwd, op) {
-    if (typeof arg !== 'string' || !arg) return;
-    for (const bad of forbiddenRoots) {
-      if (arg.includes(bad)) {
+  function assertAllowedChildBin(file, op) {
+    if (typeof file !== 'string' || !file.trim()) {
+      throw Object.assign(new Error(`DERIVE_SANDBOX_FORBIDDEN: ${op} 缺少有效命令名`), { code: 'ERR_DERIVE_SANDBOX' });
+    }
+    const binName = basename(file.trim()).toLowerCase().replace(/\.exe$/, '');
+    if (!ALLOWED_CHILD_BINS.has(binName)) {
+      throw Object.assign(
+        new Error(`DERIVE_SANDBOX_FORBIDDEN: 派生沙盒仅允许调用图像工具（${[...ALLOWED_CHILD_BINS].join('/')}），禁止调用 ${file}`),
+        { code: 'ERR_DERIVE_SANDBOX' },
+      );
+    }
+    if ((file.includes('/') || file.includes('\\')) && !/^\/(usr|bin|sbin|opt)\//.test(file)) {
+      assertAllowedPath(file, `${op}(bin)`);
+    }
+  }
+
+  function assertAllowedChildArgs(args, cwd, op) {
+    let expectPathNext = false;
+    for (let i = 0; i < args.length; i += 1) {
+      const arg = String(args[i] ?? '');
+      if (!arg) continue;
+      if (FORBIDDEN_CHILD_FLAGS.has(arg.toLowerCase())) {
         throw Object.assign(
-          new Error(`DERIVE_SANDBOX_FORBIDDEN: 沙盒脚本禁止通过 ${op} 引用沙盒外路径`),
+          new Error(`DERIVE_SANDBOX_FORBIDDEN: 派生沙盒禁止外部脚本参数 ${arg}`),
           { code: 'ERR_DERIVE_SANDBOX' },
         );
       }
-    }
-    const stripped = arg.startsWith('file://')
-      ? (() => { try { return fileURLToPath(arg); } catch { return arg; } })()
-      : arg.startsWith('file:')
-        ? arg.slice(5)
-        : arg;
-    const looksLikePath =
-      stripped.startsWith('/') ||
-      stripped.startsWith('~') ||
-      WINDOWS_ABS_RE.test(stripped) ||
-      stripped === '..' ||
-      stripped.startsWith('../') ||
-      stripped.includes('/../') ||
-      stripped.endsWith('/..');
-    if (looksLikePath && stripped !== '/dev/null') {
-      const candidate = resolve(cwd, stripped);
-      assertAllowedPath(candidate, op);
+      if (FORBIDDEN_CHILD_ARG_RE.test(arg)) {
+        throw Object.assign(
+          new Error(`DERIVE_SANDBOX_FORBIDDEN: 派生沙盒禁止通过 ${op} 使用变量展开、网络或外部文件协议（${arg}）`),
+          { code: 'ERR_DERIVE_SANDBOX' },
+        );
+      }
+      const stripped = arg.startsWith('file://')
+        ? (() => { try { return fileURLToPath(arg); } catch { return arg; } })()
+        : arg.startsWith('file:')
+          ? arg.slice(5)
+          : arg;
+      const isInputFlagVal = expectPathNext;
+      expectPathNext = arg === '-i';
+      const looksLikePath =
+        isInputFlagVal ||
+        stripped.startsWith('/') ||
+        stripped.startsWith('~') ||
+        WINDOWS_ABS_RE.test(stripped) ||
+        stripped === '..' ||
+        stripped.startsWith('../') ||
+        stripped.includes('/../') ||
+        stripped.endsWith('/..') ||
+        stripped.includes('/');
+      if (looksLikePath && stripped !== '/dev/null' && stripped !== '-') {
+        const candidate = resolve(cwd, stripped);
+        assertAllowedPath(candidate, op);
+      }
     }
   }
 
@@ -852,23 +1008,32 @@ function installSandboxGuard() {
     'symlink', 'symlinkSync',
   ];
 
+  function lockMethod(target, key, fn) {
+    Object.defineProperty(target, key, {
+      value: fn,
+      writable: false,
+      configurable: false,
+      enumerable: true,
+    });
+  }
+
   function wrapFsTarget(target, prefix) {
     for (const m of singlePathMethods) {
       if (typeof target[m] !== 'function') continue;
       const orig = target[m];
-      target[m] = function guardedFsSingle(p, ...rest) {
+      lockMethod(target, m, function guardedFsSingle(p, ...rest) {
         assertAllowedPath(p, `${prefix}.${m}`);
         return orig.call(this, p, ...rest);
-      };
+      });
     }
     for (const m of dualPathMethods) {
       if (typeof target[m] !== 'function') continue;
       const orig = target[m];
-      target[m] = function guardedFsDual(p1, p2, ...rest) {
+      lockMethod(target, m, function guardedFsDual(p1, p2, ...rest) {
         assertAllowedPath(p1, `${prefix}.${m}`);
         assertAllowedPath(p2, `${prefix}.${m}`);
         return orig.call(this, p1, p2, ...rest);
-      };
+      });
     }
   }
 
@@ -878,69 +1043,43 @@ function installSandboxGuard() {
   for (const m of ['execFile', 'execFileSync', 'spawn', 'spawnSync']) {
     if (typeof childProcess[m] !== 'function') continue;
     const orig = childProcess[m];
-    childProcess[m] = function guardedExecFile(file, args, options, ...rest) {
+    lockMethod(childProcess, m, function guardedExecFile(file, args, options, ...rest) {
       const hasArgsArray = Array.isArray(args);
       const actualArgs = hasArgsArray ? args : [];
       const actualOpts = hasArgsArray ? options : args;
+      if (actualOpts && typeof actualOpts === 'object' && actualOpts.shell) {
+        throw Object.assign(
+          new Error(`DERIVE_SANDBOX_FORBIDDEN: 派生沙盒禁止 ${m} 启用 shell 选项`),
+          { code: 'ERR_DERIVE_SANDBOX' },
+        );
+      }
       const cwd = actualOpts && typeof actualOpts === 'object' && actualOpts.cwd
         ? resolve(toPathString(actualOpts.cwd) || process.cwd())
         : process.cwd();
       assertAllowedPath(cwd, `child_process.${m}(cwd)`);
-      if (typeof file === 'string') {
-        for (const bad of forbiddenRoots) {
-          if (file.includes(bad)) {
-            throw Object.assign(new Error(`DERIVE_SANDBOX_FORBIDDEN: 禁止执行片子目录内文件`), { code: 'ERR_DERIVE_SANDBOX' });
-          }
-        }
+      assertAllowedChildBin(file, `child_process.${m}`);
+      assertAllowedChildArgs(actualArgs, cwd, `child_process.${m}`);
+      const safeOpts = {
+        ...(actualOpts && typeof actualOpts === 'object' ? actualOpts : {}),
+        shell: false,
+        cwd,
+        env: { ...cleanChildEnv },
+      };
+      if (hasArgsArray) {
+        return orig.call(this, file, actualArgs, safeOpts, ...rest);
       }
-      for (const a of actualArgs) {
-        assertAllowedChildArg(a, cwd, `child_process.${m}`);
-      }
-      return orig.call(this, file, args, options, ...rest);
-    };
+      return orig.call(this, file, [], safeOpts, ...rest);
+    });
   }
 
-  for (const m of ['exec', 'execSync']) {
+  for (const m of ['exec', 'execSync', 'fork']) {
     if (typeof childProcess[m] !== 'function') continue;
-    const orig = childProcess[m];
-    childProcess[m] = function guardedExec(command, options, ...rest) {
-      const cwd = options && typeof options === 'object' && options.cwd
-        ? resolve(toPathString(options.cwd) || process.cwd())
-        : process.cwd();
-      assertAllowedPath(cwd, `child_process.${m}(cwd)`);
-      if (typeof command === 'string') {
-        for (const bad of forbiddenRoots) {
-          if (command.includes(bad)) {
-            throw Object.assign(new Error(`DERIVE_SANDBOX_FORBIDDEN: 禁止在命令中引用片子目录`), { code: 'ERR_DERIVE_SANDBOX' });
-          }
-        }
-        for (const token of command.split(/[\s<>|;&()=]+/)) {
-          const clean = token.replace(/^['"]|['"]$/g, '');
-          if (clean.startsWith('/') && !/^\/(usr|bin|sbin|opt|dev\/null)/.test(clean)) {
-            assertAllowedChildArg(clean, cwd, `child_process.${m}`);
-          } else if (clean === '..' || clean.startsWith('../') || clean.includes('/../')) {
-            assertAllowedChildArg(clean, cwd, `child_process.${m}`);
-          }
-        }
-      }
-      return orig.call(this, command, options, ...rest);
-    };
-  }
-
-  if (typeof childProcess.fork === 'function') {
-    const origFork = childProcess.fork;
-    childProcess.fork = function guardedFork(modulePath, args, options, ...rest) {
-      assertAllowedPath(modulePath, 'child_process.fork');
-      const hasArgsArray = Array.isArray(args);
-      const actualArgs = hasArgsArray ? args : [];
-      const actualOpts = hasArgsArray ? options : args;
-      const cwd = actualOpts && typeof actualOpts === 'object' && actualOpts.cwd
-        ? resolve(toPathString(actualOpts.cwd) || process.cwd())
-        : process.cwd();
-      assertAllowedPath(cwd, 'child_process.fork(cwd)');
-      for (const a of actualArgs) assertAllowedChildArg(a, cwd, 'child_process.fork');
-      return origFork.call(this, modulePath, args, options, ...rest);
-    };
+    lockMethod(childProcess, m, function deniedChildProcess() {
+      throw Object.assign(
+        new Error(`DERIVE_SANDBOX_FORBIDDEN: 派生沙盒禁止调用 child_process.${m}`),
+        { code: 'ERR_DERIVE_SANDBOX' },
+      );
+    });
   }
 
   if (process.env.VIDEO_STUDIO_REHEARSE_OFFLINE !== '1') {
