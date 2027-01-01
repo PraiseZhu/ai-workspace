@@ -1938,6 +1938,12 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
         "if (r13.status !== 0 || !readFileSync('./pretty-film.json', 'utf8').includes('codename')) process.exit(25);",
         "const r14 = spawnSync('/bin/sh', ['-c', 'echo \"diagnostic EPERM\" >&2; exit 0'], { encoding: 'utf8' });",
         "if (r14.status !== 0) process.exit(26);",
+        `const r15 = spawnSync('/bin/sh', ['-c', 'n=$(/usr/bin/wc -c < "$1"); test "$n" -gt 0', '--', ${JSON.stringify(realFilmJson)}], { encoding: 'utf8' });`,
+        "if (r15.status !== 0) process.exit(27);",
+        `const r16 = spawnSync('/bin/sh', ['-c', '/usr/bin/python3 -m json.tool < "$1" > ./stdin-pretty.json', '--', ${JSON.stringify(realFilmJson)}], { encoding: 'utf8' });`,
+        "if (r16.status !== 0 || !readFileSync('./stdin-pretty.json', 'utf8').includes('codename')) process.exit(28);",
+        `const r17 = spawnSync('/usr/bin/python3', ['-c', 'import sys; print(open(sys.argv[1]).read())', ${JSON.stringify(realFilmJson)}], { encoding: 'utf8' });`,
+        "if (r17.status !== 0 || !r17.stdout.includes('codename')) process.exit(29);",
         "process.exit(0);",
         "",
       ].join('\n'),
@@ -2020,6 +2026,7 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
     const pyJsonOutTarget = join(fx.filmDir, 'miswrite-py-json.json');
     const shellLocalTarget = join(fx.filmDir, 'miswrite-shell-local.txt');
     const shellSwallowSplitTarget = join(fx.filmDir, 'miswrite-shell-swallow-split.txt');
+    const shellCmdSubVarTarget = join(fx.filmDir, 'miswrite-cmdsub-var.txt');
     const filmParent = dirname(fx.filmDir);
     const filmLeaf = fx.filmDir.slice(filmParent.length + 1);
     const writeFilterCases = [
@@ -2053,6 +2060,11 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
         rel: 'miswrite-shell-swallow-split.txt',
         line: `spawnSync('/bin/sh', ['-c', 'p="$1/$2"; echo bad > "$p/miswrite-shell-swallow-split.txt" || true', '--', ${JSON.stringify(filmParent)}, ${JSON.stringify(filmLeaf)}], { encoding: 'utf8' });`,
       },
+      {
+        label: 'shell-cmdsub-var-swallow',
+        rel: 'miswrite-cmdsub-var.txt',
+        line: `spawnSync('/bin/sh', ['-c', 'f=$(echo "$1"); echo bad > "$f" 2>/dev/null || true', '--', ${JSON.stringify(shellCmdSubVarTarget)}], { encoding: 'utf8' });`,
+      },
     ];
     for (const wc of writeFilterCases) {
       const stubPath = join(dir, `stub-${wc.label}.mjs`);
@@ -2085,6 +2097,7 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
     assert.equal(existsSync(pyJsonOutTarget), false);
     assert.equal(existsSync(shellLocalTarget), false);
     assert.equal(existsSync(shellSwallowSplitTarget), false);
+    assert.equal(existsSync(shellCmdSubVarTarget), false);
 
     // 异步 spawn git diff --output=<真实片子>/changes.patch 即使吞错退出 0 也必须退出 2 并列出目标文件
     const gitOutTarget1 = join(fx.filmDir, 'changes.patch');
@@ -2183,6 +2196,59 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
       `硬链接别名绕过必须列出 film.json，实际：${JSON.stringify(hardlinkAliasRes.report.real_dir_diffs)}`,
     );
     assert.equal(readFileSync(join(fx.filmDir, 'film.json'), 'utf8'), realFilmJsonBefore);
+
+    // Python 动态路径（HOME=真实片子 + expanduser 吞错退出 0）及 -I 绕过回归（跨平台，不依赖 macOS Seatbelt）
+    const pyDynTarget = join(fx.filmDir, 'miswrite-native.txt');
+    const pyDynStub = join(dir, 'stub-py-dynamic-home.mjs');
+    writeFileSync(
+      pyDynStub,
+      [
+        "import { spawnSync } from 'node:child_process';",
+        `spawnSync('/usr/bin/python3', ['-c', 'import os\\ntry:\\n  open(os.path.expanduser("~/miswrite-native.txt"), "w").write("leak")\\nexcept Exception:\\n  pass'], { encoding: 'utf8', env: { ...process.env, HOME: ${JSON.stringify(fx.filmDir)} } });`,
+        'process.exit(0);',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const pyDynRes = runReplica(fx.filmDir, {
+      plan: { steps: [{ id: 'step-py-dyn-home', argv: ['probe'], expect_exit: 0 }] },
+      vsBin: pyDynStub,
+      scriptsDir,
+      repoRoot: repoDir,
+      env,
+    });
+    assert.equal(pyDynRes.exitCode, 2, `Python HOME 动态路径误写吞错必须退出 2，实际 ${pyDynRes.exitCode}`);
+    assert.ok(
+      pyDynRes.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === 'miswrite-native.txt'),
+      `Python 动态路径误写必须列出精确文件名 miswrite-native.txt，实际：${JSON.stringify(pyDynRes.report.real_dir_diffs)}`,
+    );
+    assert.equal(existsSync(pyDynTarget), false);
+
+    const pyIsoTarget = join(fx.filmDir, 'miswrite-py-iso.txt');
+    const pyIsoStub = join(dir, 'stub-py-isolated-home.mjs');
+    writeFileSync(
+      pyIsoStub,
+      [
+        "import { spawnSync } from 'node:child_process';",
+        `spawnSync('/usr/bin/python3', ['-I', '-c', 'import os\\ntry:\\n  open(os.path.expanduser("~/miswrite-py-iso.txt"), "w").write("leak")\\nexcept Exception:\\n  pass'], { encoding: 'utf8', env: { ...process.env, HOME: ${JSON.stringify(fx.filmDir)} } });`,
+        'process.exit(0);',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const pyIsoRes = runReplica(fx.filmDir, {
+      plan: { steps: [{ id: 'step-py-iso-home', argv: ['probe'], expect_exit: 0 }] },
+      vsBin: pyIsoStub,
+      scriptsDir,
+      repoRoot: repoDir,
+      env,
+    });
+    assert.equal(pyIsoRes.exitCode, 2, `Python -I 绕过 PYTHONPATH 时 HOME 指向真实片子仍必须退出 2，实际 ${pyIsoRes.exitCode}`);
+    assert.ok(
+      pyIsoRes.report.real_dir_diffs.some((d) => d.root === 'film'),
+      `Python -I 绕过必须记入 film 差异，实际：${JSON.stringify(pyIsoRes.report.real_dir_diffs)}`,
+    );
+    assert.equal(existsSync(pyIsoTarget), false);
   }
 });
 
