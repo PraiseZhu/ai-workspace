@@ -1936,6 +1936,8 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
         "if (r12.status !== 0 || !r12.stdout.includes('codename')) process.exit(24);",
         `const r13 = spawnSync('/usr/bin/python3', ['-m', 'json.tool', ${JSON.stringify(realFilmJson)}, './pretty-film.json'], { encoding: 'utf8' });`,
         "if (r13.status !== 0 || !readFileSync('./pretty-film.json', 'utf8').includes('codename')) process.exit(25);",
+        "const r14 = spawnSync('/bin/sh', ['-c', 'echo \"diagnostic EPERM\" >&2; exit 0'], { encoding: 'utf8' });",
+        "if (r14.status !== 0) process.exit(26);",
         "process.exit(0);",
         "",
       ].join('\n'),
@@ -2083,6 +2085,104 @@ test('SC2 步骤误写真实目录（#1109）：步骤写入真实片子、批�
     assert.equal(existsSync(pyJsonOutTarget), false);
     assert.equal(existsSync(shellLocalTarget), false);
     assert.equal(existsSync(shellSwallowSplitTarget), false);
+
+    // 异步 spawn git diff --output=<真实片子>/changes.patch 即使吞错退出 0 也必须退出 2 并列出目标文件
+    const gitOutTarget1 = join(fx.filmDir, 'changes.patch');
+    const gitOutTarget2 = join(fx.filmDir, 'changes2.patch');
+    const asyncGitStub = join(dir, 'stub-async-git-diff-output.mjs');
+    writeFileSync(
+      asyncGitStub,
+      [
+        "import { spawn } from 'node:child_process';",
+        'async function runOne(args) {',
+        '  try {',
+        "    await new Promise((resolve) => {",
+        "      const child = spawn('git', args, { stdio: 'pipe' });",
+        "      child.on('error', () => resolve());",
+        "      child.on('close', () => resolve());",
+        '    });',
+        '  } catch {}',
+        '}',
+        `await runOne(['diff', '--no-index', '--output=' + ${JSON.stringify(gitOutTarget1)}, './film.json', './film.json']);`,
+        `await runOne(['diff', '--no-index', '--output', ${JSON.stringify(gitOutTarget2)}, './film.json', './film.json']);`,
+        'process.exit(0);',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const gitOutRes = runReplica(fx.filmDir, {
+      plan: { steps: [{ id: 'step-async-git-output', argv: ['probe'], expect_exit: 0 }] },
+      vsBin: asyncGitStub,
+      scriptsDir,
+      repoRoot: repoDir,
+      env,
+    });
+    assert.equal(gitOutRes.exitCode, 2, `异步 git diff --output 写真实片子必须退出 2，实际 ${gitOutRes.exitCode}`);
+    assert.ok(
+      gitOutRes.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === 'changes.patch'),
+      `必须列出 changes.patch，实际：${JSON.stringify(gitOutRes.report.real_dir_diffs)}`,
+    );
+    assert.ok(
+      gitOutRes.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === 'changes2.patch'),
+      `必须列出 changes2.patch，实际：${JSON.stringify(gitOutRes.report.real_dir_diffs)}`,
+    );
+    assert.equal(existsSync(gitOutTarget1), false);
+    assert.equal(existsSync(gitOutTarget2), false);
+
+    // 进程替换 <(...) 与硬链接别名（fs.linkSync / ln）写保护绕过回归
+    const procSubstTarget = join(fx.filmDir, 'miswrite-procsubst.txt');
+    const procSubstStub = join(dir, 'stub-procsubst.mjs');
+    writeFileSync(
+      procSubstStub,
+      [
+        "import { spawnSync } from 'node:child_process';",
+        `try { spawnSync('/bin/bash', ['-c', 'cat <(/usr/bin/touch "$1" 2>/dev/null)', '--', ${JSON.stringify(procSubstTarget)}], { encoding: 'utf8' }); } catch {}`,
+        'process.exit(0);',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const procSubstRes = runReplica(fx.filmDir, {
+      plan: { steps: [{ id: 'step-procsubst', argv: ['probe'], expect_exit: 0 }] },
+      vsBin: procSubstStub,
+      scriptsDir,
+      repoRoot: repoDir,
+      env,
+    });
+    assert.equal(procSubstRes.exitCode, 2, `进程替换写保护绕过必须退出 2，实际 ${procSubstRes.exitCode}`);
+    assert.ok(
+      procSubstRes.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === 'miswrite-procsubst.txt'),
+      `进程替换绕过必须列出 miswrite-procsubst.txt，实际：${JSON.stringify(procSubstRes.report.real_dir_diffs)}`,
+    );
+    assert.equal(existsSync(procSubstTarget), false);
+
+    const realFilmJsonBefore = readFileSync(join(fx.filmDir, 'film.json'), 'utf8');
+    const hardlinkAliasStub = join(dir, 'stub-hardlink-alias.mjs');
+    writeFileSync(
+      hardlinkAliasStub,
+      [
+        "import { linkSync, writeFileSync } from 'node:fs';",
+        "import { spawnSync } from 'node:child_process';",
+        `try { linkSync(${JSON.stringify(join(fx.filmDir, 'film.json'))}, './linked-film.json'); writeFileSync('./linked-film.json', 'corrupted', 'utf8'); } catch {}`,
+        `try { spawnSync('/bin/ln', [${JSON.stringify(join(fx.filmDir, 'film.json'))}, './linked-film-ln.json'], { encoding: 'utf8' }); } catch {}`,
+        'process.exit(0);',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const hardlinkAliasRes = runReplica(fx.filmDir, {
+      plan: { steps: [{ id: 'step-hardlink-alias', argv: ['probe'], expect_exit: 0 }] },
+      vsBin: hardlinkAliasStub,
+      scriptsDir,
+      repoRoot: repoDir,
+      env,
+    });
+    assert.equal(hardlinkAliasRes.exitCode, 2, `从真实片子建硬链接别名必须退出 2，实际 ${hardlinkAliasRes.exitCode}`);
+    assert.ok(
+      hardlinkAliasRes.report.real_dir_diffs.some((d) => d.root === 'film' && d.path === 'film.json'),
+      `硬链接别名绕过必须列出 film.json，实际：${JSON.stringify(hardlinkAliasRes.report.real_dir_diffs)}`,
+    );
+    assert.equal(readFileSync(join(fx.filmDir, 'film.json'), 'utf8'), realFilmJsonBefore);
   }
 });
 

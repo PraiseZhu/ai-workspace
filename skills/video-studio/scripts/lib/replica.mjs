@@ -6,6 +6,7 @@ import {
   sign as cryptoSign,
 } from 'node:crypto';
 import {
+  appendFileSync,
   chmodSync,
   constants as fsConstants,
   copyFileSync,
@@ -701,11 +702,14 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '  patchSync("renameSync", [0, 1]);',
     '  patchAsyncCb("rename", [0, 1]);',
     '  patchPromise("rename", [0, 1]);',
-    '  for (const op of ["copyFile", "cp", "link", "symlink"]) {',
+    '  for (const op of ["copyFile", "cp", "symlink"]) {',
     '    patchSync(`${op}Sync`, [1]);',
     '    patchAsyncCb(op, [1]);',
     '    patchPromise(op, [1]);',
     '  }',
+    '  patchSync("linkSync", [0, 1]);',
+    '  patchAsyncCb("link", [0, 1]);',
+    '  patchPromise("link", [0, 1]);',
     '',
     '  const isNodeCommand = (cmd) => {',
     '    const base = basename(String(cmd || "")).toLowerCase().replace(/\\.exe$/, "");',
@@ -718,8 +722,8 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '    "cksum", "sum", "readlink", "realpath", "dirname", "basename",',
     '    "diff", "cmp", "comm", "join", "paste", "nl", "cut", "tr", "fold", "fmt",',
     '    "od", "hexdump", "strings", "jq", "column", "rev", "tac", "expand", "unexpand",',
-    '    "grep", "egrep", "fgrep", "rg", "tree", "zipinfo", "zcat", "gzcat", "bzcat", "xzcat",',
-    '    "ffprobe", "mediainfo", "identify", "df", "du", "lsof", "ps", "test", "[", "true", "false",',
+    '    "grep", "egrep", "fgrep", "rg", "zipinfo", "zcat", "gzcat", "bzcat", "xzcat",',
+    '    "ffprobe", "df", "du", "lsof", "ps", "test", "[", "true", "false",',
     '    "pwd", "which", "uname", "id", "date", "echo", "printf",',
     '  ]);',
     '  const GIT_READONLY_SUBCMDS = new Set([',
@@ -801,7 +805,7 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '  const isStrictlyReadOnlyShellScript = (script) => {',
     '    const text = String(script || "").trim();',
     '    if (!text) return true;',
-    '    if (text.includes("$(") || text.includes("`")) return false;',
+    '    if (text.includes("$(") || text.includes("`") || text.includes("<(") || text.includes(">(")) return false;',
     '    if (hasShellWriteRedirection(text)) return false;',
     '    const segments = text.split(/(?:&&|\\|\\||;|\\||\\n)+/).map((s) => s.trim()).filter(Boolean);',
     '    if (segments.length === 0) return true;',
@@ -966,8 +970,41 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '',
     '    if (baseCmd === "git") {',
     '      const { subcmd, rest } = parseGitSubcommand(strArgs);',
-    '      if (GIT_READONLY_SUBCMDS.has(subcmd)) return null;',
-    '      if (subcmd === "hash-object" && !rest.includes("-w")) return null;',
+    '      const isReadOnlyGit = GIT_READONLY_SUBCMDS.has(subcmd) || (subcmd === "hash-object" && !rest.includes("-w"));',
+    '      if (isReadOnlyGit) {',
+    '        const envMap = opts && typeof opts === "object" && opts.env ? opts.env : process.env;',
+    '        for (const traceKey of ["GIT_TRACE", "GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF", "GIT_TRACE_PACKET", "GIT_TRACE_SETUP"]) {',
+    '          const tv = envMap && typeof envMap[traceKey] === "string" ? envMap[traceKey] : "";',
+    '          if (tv && (isAbsolute(tv) || tv.startsWith("~") || tv.includes("/"))) {',
+    '            const tm = matchProtected(tv, baseCwd);',
+    '            if (tm) return recordViolation(tm, `child_process.${fnName}:env:${traceKey}`);',
+    '          }',
+    '        }',
+    '        let endOpts = false;',
+    '        for (let i = 0; i < strArgs.length; i += 1) {',
+    '          const a = strArgs[i];',
+    '          if (!endOpts && a === "--") { endOpts = true; continue; }',
+    '          if (endOpts) continue;',
+    '          let outTarget = null;',
+    '          if (a === "--output" || a === "--output-directory" || a === "-o") {',
+    '            outTarget = strArgs[++i] ?? null;',
+    '          } else if (a.startsWith("--output=")) {',
+    '            outTarget = a.slice("--output=".length);',
+    '          } else if (a.startsWith("--output-directory=")) {',
+    '            outTarget = a.slice("--output-directory=".length);',
+    '          } else if (a.startsWith("-o") && a.length > 2) {',
+    '            outTarget = a.slice(2);',
+    '          } else if (a === "-c" && i + 1 < strArgs.length) {',
+    '            const cfgHit = extractProtectedMatchFromText(strArgs[++i], baseCwd);',
+    '            if (cfgHit) return recordViolation(cfgHit, `child_process.${fnName}`);',
+    '          }',
+    '          if (outTarget) {',
+    '            const m = matchProtected(outTarget, baseCwd);',
+    '            if (m) return recordViolation(m, `child_process.${fnName}`);',
+    '          }',
+    '        }',
+    '        return null;',
+    '      }',
     '      if (cwdMatch) return recordViolation(cwdMatch, `child_process.${fnName}:cwd`);',
     '      for (const text of strArgs) {',
     '        const m = extractProtectedMatchFromText(text, baseCwd);',
@@ -976,13 +1013,9 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '      return null;',
     '    }',
     '',
-    '    if (baseCmd === "find") {',
-    '      const mutatingFindFlags = new Set(["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fls", "-fprint", "-fprint0", "-fprintf"]);',
-    '      if (!strArgs.some((a) => mutatingFindFlags.has(a))) return null;',
-    '    }',
-    '',
     '    if (baseCmd === "cp" || baseCmd === "install" || baseCmd === "ln") {',
     '      let explicitTargetDir = null;',
+    '      let isSymbolicLink = false;',
     '      const positionals = [];',
     '      let stopFlags = false;',
     '      for (let i = 0; i < strArgs.length; i += 1) {',
@@ -990,12 +1023,16 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '        if (!stopFlags && a === "--") { stopFlags = true; continue; }',
     '        if (!stopFlags && (a === "-t" || a === "--target-directory")) { explicitTargetDir = strArgs[i + 1] || null; i += 1; continue; }',
     '        if (!stopFlags && a.startsWith("--target-directory=")) { explicitTargetDir = a.slice("--target-directory=".length); continue; }',
+    '        if (!stopFlags && baseCmd === "ln" && (a === "-s" || a === "--symbolic" || /^-[a-zA-Z]*s[a-zA-Z]*$/.test(a))) { isSymbolicLink = true; continue; }',
     '        if (!stopFlags && a.startsWith("-")) continue;',
     '        positionals.push(a);',
     '      }',
-    '      const destCandidates = explicitTargetDir ? [explicitTargetDir] : (positionals.length >= 2 ? [positionals[positionals.length - 1]] : positionals);',
-    '      for (const dest of destCandidates) {',
-    '        const m = matchProtected(dest, baseCwd);',
+    '      const isHardLink = baseCmd === "ln" && !isSymbolicLink;',
+    '      const candidates = isHardLink',
+    '        ? [...positionals, ...(explicitTargetDir ? [explicitTargetDir] : [])]',
+    '        : (explicitTargetDir ? [explicitTargetDir] : (positionals.length >= 2 ? [positionals[positionals.length - 1]] : positionals));',
+    '      for (const target of candidates) {',
+    '        const m = matchProtected(target, baseCwd);',
     '        if (m) return recordViolation(m, `child_process.${fnName}`);',
     '      }',
     '      return null;',
@@ -1063,7 +1100,7 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '      }',
     '    }',
     '',
-    '    if (baseCmd === "sort" || baseCmd === "base64") {',
+    '    if (baseCmd === "sort" || baseCmd === "base64" || baseCmd === "tree") {',
     '      let endOpts = false;',
     '      for (let i = 0; i < strArgs.length; i += 1) {',
     '        const a = strArgs[i];',
@@ -1273,7 +1310,7 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '        expandShellPositionalArgs(expandShellVars(shellScript, effectiveEnv), posArgs),',
     '        effectiveEnv,',
     '      );',
-    '      if (expandedScript.includes("$(") || expandedScript.includes("`")) {',
+    '      if (expandedScript.includes("$(") || expandedScript.includes("`") || expandedScript.includes("<(") || expandedScript.includes(">(")) {',
     '        const subHit = extractProtectedMatchFromText(expandedScript, baseCwd);',
     '        if (subHit) return recordViolation(subHit, `child_process.${fnName}`);',
     '      }',
@@ -1303,12 +1340,19 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '    if (process.env.VIDEO_STUDIO_REPLICA_OS_SANDBOX !== "seatbelt") return;',
     '    const text = Buffer.isBuffer(stderrVal) ? stderrVal.toString("utf8") : String(stderrVal || "");',
     '    if (!text || !/Operation not permitted|EPERM/i.test(text)) return;',
-    '    const hit = extractProtectedMatchFromText(text, baseCwd);',
-    '    if (hit) {',
+    '    const lines = text.split(/\\r?\\n/);',
+    '    const seen = new Set();',
+    '    for (let i = 0; i < lines.length; i += 1) {',
+    '      const line = lines[i];',
+    '      if (!/Operation not permitted|EPERM/i.test(line)) continue;',
+    '      let hit = extractProtectedMatchFromText(line, baseCwd);',
+    '      if (!hit && i > 0) hit = extractProtectedMatchFromText(lines[i - 1], baseCwd);',
+    '      if (!hit) continue;',
     '      const cleanedPath = hit.path.replace(/:+$/, "") || ".";',
+    '      const dedupeKey = `${hit.root}:${cleanedPath}`;',
+    '      if (seen.has(dedupeKey)) continue;',
+    '      seen.add(dedupeKey);',
     '      recordViolation({ ...hit, path: cleanedPath }, `seatbelt.${fnName}`);',
-    '    } else {',
-    '      recordViolation({ root: "film", path: "(seatbelt-blocked)" }, `seatbelt.${fnName}`);',
     '    }',
     '  };',
     '',
@@ -1392,7 +1436,21 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
     '          };',
     '        }',
     '      }',
-    '      return orig.apply(this, nextCallArgs);',
+    '      const child = orig.apply(this, nextCallArgs);',
+    '      if (nonNode && fnName === "spawn" && child && child.stderr && typeof child.stderr.push === "function") {',
+    '        let stderrCollected = "";',
+    '        const origPush = child.stderr.push.bind(child.stderr);',
+    '        child.stderr.push = function observedStderrPush(chunk, enc) {',
+    '          if (chunk !== null && chunk !== undefined && stderrCollected.length < 65536) {',
+    '            stderrCollected += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);',
+    '          }',
+    '          return origPush(chunk, enc);',
+    '        };',
+    '        child.once("close", () => {',
+    '          if (stderrCollected) recordSeatbeltDenialFromStderr(fnName, stderrCollected, baseCwd);',
+    '        });',
+    '      }',
+    '      return child;',
     '    };',
     '  };',
     '',
@@ -1410,6 +1468,37 @@ function createWriteGuardPreload(copyRoot, { writeGuardLogPath, protectedRoots, 
 
   writeFileSync(guardJsPath, guardSource, 'utf8');
   return { configPath, guardJsPath, preloadUrl };
+}
+
+function matchProtectedPathInText(text, protectedRoots) {
+  if (typeof text !== 'string' || !text.trim()) return null;
+  for (const entry of protectedRoots) {
+    for (const prefix of [entry.canonical, entry.raw]) {
+      if (!prefix) continue;
+      let from = 0;
+      while (from < text.length) {
+        const idx = text.indexOf(prefix, from);
+        if (idx === -1) break;
+        from = idx + prefix.length;
+        const prevCh = idx > 0 ? text[idx - 1] : '';
+        const afterPrefix = text.slice(idx + prefix.length);
+        let candidate = prefix;
+        if (prevCh === '"' || prevCh === "'") {
+          const closeIdx = afterPrefix.indexOf(prevCh);
+          candidate = prefix + (closeIdx >= 0 ? afterPrefix.slice(0, closeIdx) : afterPrefix);
+        } else {
+          const tailMatch = /^(?:\\.|[^\s"'`;|&<>()])*/.exec(afterPrefix);
+          candidate = prefix + (tailMatch ? tailMatch[0].replace(/\\(.)/g, '$1') : '');
+        }
+        const cleaned = candidate.replace(/:+$/, '');
+        if (cleaned === prefix || cleaned.startsWith(`${prefix}${sep}`)) {
+          const rel = cleaned === prefix ? '.' : cleaned.slice(prefix.length + 1).split(sep).join('/');
+          return { root: entry.root, path: rel || '.' };
+        }
+      }
+    }
+  }
+  return null;
 }
 
 function readWriteGuardLog(logPath) {
@@ -3077,6 +3166,35 @@ export function runReplica(
       const shimAfter = readShimLog(shimLogPath).entries;
       const ghAfter = shimAfter.filter((e) => e.tool === 'gh').length;
       const secretAfter = shimAfter.filter((e) => e.tool === 'agent-secret').length;
+      const stdout = String(res.stdout ?? '');
+      const stderr = String(res.stderr ?? '');
+      if (osSandboxMode === 'seatbelt' && /Operation not permitted|EPERM/i.test(stderr)) {
+        const preEntries = readWriteGuardLog(writeGuardLogPath).entries.slice(writeBeforeCount);
+        const existingKeys = new Set(preEntries.map((e) => `${e.root}:${e.path}`));
+        const lines = stderr.split(/\r?\n/);
+        for (let i = 0; i < lines.length; i += 1) {
+          const line = lines[i];
+          if (!/Operation not permitted|EPERM/i.test(line)) continue;
+          const hit =
+            matchProtectedPathInText(line, protectedWriteRoots) ||
+            (i > 0 ? matchProtectedPathInText(lines[i - 1], protectedWriteRoots) : null);
+          if (!hit) continue;
+          const dedupeKey = `${hit.root}:${hit.path}`;
+          if (existingKeys.has(dedupeKey)) continue;
+          existingKeys.add(dedupeKey);
+          appendFileSync(
+            writeGuardLogPath,
+            `${JSON.stringify({
+              root: hit.root,
+              kind: 'step_write',
+              path: hit.path,
+              op: 'seatbelt.step_stderr',
+              step_id: step.id,
+            })}\n`,
+            'utf8',
+          );
+        }
+      }
       const writeAfterEntries = readWriteGuardLog(writeGuardLogPath).entries;
       const stepRealWrites = writeAfterEntries.slice(writeBeforeCount).map((e) => ({
         root: e.root,
@@ -3084,9 +3202,6 @@ export function runReplica(
         path: e.path,
         op: e.op || null,
       }));
-
-      const stdout = String(res.stdout ?? '');
-      const stderr = String(res.stderr ?? '');
       const exitCode = res.status === null ? EXIT_CODES.ERROR : res.status;
       const stepNetCalls = Math.max(0, netAfter - netBefore);
       const stepGhCalls = Math.max(0, ghAfter - ghBefore);
