@@ -2057,13 +2057,17 @@ function isDefiniteStatement(text) {
 function hasPositiveFrameDescription(shows, nodes) {
   if (typeof shows !== 'string' || !isDefiniteStatement(shows)) return false;
   // 时刻和载体标签本身不描述画面，即使其编号未列在本镜中。
-  let description = shows.replace(/\b(?:[a-z]+[-_]?\d+|first|last|frame|image|storyboard)\b/giu, ' ');
+  let description = shows.normalize('NFKC');
   for (const id of nodes) {
     if (typeof id !== 'string' || !id.trim()) continue;
     description = description.replace(new RegExp('(?<![\\w-])' + escapeRegExp(id) + '(?![\\w-])', 'gu'), ' ');
   }
-  const detail = description.replace(/\s+/gu, '').replace(/[。！!]+$/u, '');
-  if (/不适用|不相关|无关|无需作答|免验|跳过|\.[a-z0-9]+\b/iu.test(detail)) return false;
+  if (/不适用|不相关|无关|无需作答|免验|跳过|\.[a-z0-9]+\b/iu.test(description)) return false;
+  const labels = /\b(?:[a-z]+[-_]?\d+|first|last|frame|image|storyboard|shot|scene)\b/giu;
+  const detail = description.replace(labels, ' ').replace(/\s+/gu, '').replace(/[。！!]+$/u, '');
+  // 标签顺序不固定，整串都能拆成编号、载体、位置或分隔符时没有画面信息。
+  const metadata = detail.replace(/分镜图?|参考图|画面|镜头|时刻|场景|图片?|帧|首|末|尾|本刻|第|号|张|个|的|[零〇一二三四五六七八九十百两\p{N}\p{P}\p{S}]/gu, '');
+  if (!metadata) return false;
   const content = detail.replace(/^(?:(?:本刻|此刻|本帧|首帧|末帧|尾帧|分镜图?|参考图|画面|此处|这里)[里中上内]?|就是|只是|本身|即|是|为|显示|呈现|[：:])+/u, '');
   // 否定谓语可能在主语之后。对象缺席应填 absent，不能借 shows 绕过原句比对。
   const negative = /并非|缺少|缺失|看不到|见不到|找不到|[没未不](?:能|可|曾|再|有)?(?:看|见|找到|发现|辨|认|出现|出镜|入镜|入画|在|存在|显示|呈现|拍到|画出|含|包括|是|有)/u;
@@ -2075,10 +2079,12 @@ function isQuotedObject(term, sentence) {
   if (typeof term !== 'string' || !/\p{L}/u.test(term) || !isDefiniteStatement(term)) return false;
   const name = normalizeTextWhitespace(term);
   if (!matchesQuotedTerm(sentence, name)) return false;
-  // 保留完整专名和带动作的定语（如「站着的画师」），排除单独的虚词和谓语。
-  if (/^(?:[把于被从对将给向由以到与或并且而]|以及|涉及|及时|并且)$/u.test(name)) return false;
-  const action = name.match(sceneAction);
-  if (!name.includes('的') && (action?.index === 0 || /^(?:手持|穿着|穿(?=.+(?:衣|衫|裙|裤|鞋|外套|长袍))|身穿|佩戴|拿着).+/u.test(name))) return false;
+  if (/^(?:[把于被从对将给向由以到与或并且而]|以及|并且|因为|所以|通过|关于|对于|由于)$/u.test(name)) return false;
+  if (/^(?:[涉普波触提危累顾谈问论言追赶得不无莫殃祸企延遍兼侵染咎抢罪连牵惠伤]及|及[时早格至第冠笄物龄])$/u.test(name)) return false;
+  // 定语可以带动作（站在窗边的书童）。只在中心词部分排除谓语和完整陈述。
+  const core = name.slice(name.lastIndexOf('的') + 1);
+  const predicate = /[站坐躺靠挂放摆停走蹲趴跪立悬留位处]在|[看抱拿举捧握穿带拉扶提背骑跟望扛]着|[递拿取走伸]出|手持|身穿|佩戴|穿(?=.+(?:衣|衫|裙|裤|鞋|外套|长袍))|把.+给/u;
+  if (!core || sceneAction.test(core) || predicate.test(core)) return false;
   return namesMissingSubject(name, sentence, { requireQuotedSingleHan: true });
 }
 

@@ -119,6 +119,7 @@ test('SC2 shows 去掉帧位和判断词后仍须有正面画面内容', () => {
     '本刻分镜看不到书房', '本刻分镜看不见书房', '本刻分镜没书房', '画面中看不到书房', '本刻分镜未看到书房',
     '不相关', '画面内没有铜壶', '此处没有铜壶', '铜壶不在', 'S01 画面', 'first.png 画面',
     'S03 画面', 'S99 画面', 's01 画面', 'image-0 画面', 'first 画面',
+    'frame 3 画面', '第3画面', 'S03-画面', '图3 画面', '镜头3 画面', 'first-frame 画面',
     '这里并没有书房', '书房不在画面中', '本刻分镜里见不到书房', '未能看到书房', '本刻看 不 到书房',
   ]) {
     const result = check({ ...basis, shows }, { note: legacy });
@@ -151,6 +152,19 @@ test('SC2 absent 区分对象、连接词与动作', () => {
     for (const term of terms) {
       assert.ok(check({ ...basis, quote, absent: [term] }, { key }).reasons.includes('BAD_SCHEMA'), term);
     }
+  }
+  for (const term of [
+    '提及', '波及', '及格', '殃及', '祸及', '延及', '遍及', '因为', '所以', '通过', '关于', '对于', '由于',
+    '站在窗边', '坐在桌边', '躺在椅子上', '看着书房', '递出折扇', '抱着书童', '书童站着', '书童拿着折扇', '书童把折扇给画师',
+  ]) {
+    const quote = `仅在室内，${term}`;
+    key.intent_scope.text.q = quote;
+    assert.ok(check({ ...basis, quote, absent: [term] }, { key }).reasons.includes('BAD_SCHEMA'), term);
+  }
+  for (const term of ['站在窗边的书童', '手持折扇的画师', '一把折扇']) {
+    const quote = `${term}出镜`;
+    key.intent_scope.text.q = quote;
+    assert.equal(check({ ...basis, quote, absent: [term] }, { key }).valid, true, term);
   }
   const quote = '地图上标注埃及';
   key.intent_scope.text.q = quote;
