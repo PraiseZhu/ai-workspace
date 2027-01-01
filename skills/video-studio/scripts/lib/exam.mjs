@@ -94,6 +94,117 @@ function writeJson(path, data) {
   writeFileSync(path, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
 }
 
+export const LIKENESS_MIN_DEFECT_ITEMS = 10;
+export const STATUS_INSUFFICIENT_SAMPLE = 'insufficient_sample';
+
+export function isLikenessSuite(suite) {
+  return typeof suite === 'string' && suite.startsWith('likeness-');
+}
+
+export function countActiveDefectItems(suiteOrItems) {
+  if (!suiteOrItems) return null;
+  let items;
+  if (Array.isArray(suiteOrItems)) {
+    items = suiteOrItems.filter((i) => i && i.status !== 'quarantined' && !isItemRetired(i));
+  } else if (Array.isArray(suiteOrItems.items)) {
+    items = suiteOrItems.pair_version
+      ? activeItems(suiteOrItems)
+      : suiteOrItems.items.filter((i) => i && i.status !== 'quarantined' && !isItemRetired(i));
+  } else {
+    return null;
+  }
+  return items.filter((i) => i.answer?.has_defect === true).length;
+}
+
+// Clopper-Pearson 精确二项双侧置信区间（默认 95%）；用对数阶乘防大样本溢出。
+export function clopperPearsonCi(tp, total, { level = 0.95 } = {}) {
+  if (
+    !Number.isInteger(total) ||
+    total <= 0 ||
+    !Number.isInteger(tp) ||
+    tp < 0 ||
+    tp > total ||
+    !Number.isFinite(level) ||
+    level <= 0 ||
+    level >= 1
+  ) {
+    return null;
+  }
+  const alpha = 1 - level;
+  const lnFact = new Float64Array(total + 1);
+  for (let i = 1; i <= total; i += 1) {
+    lnFact[i] = lnFact[i - 1] + Math.log(i);
+  }
+  const binomUpperTail = (a, p) => {
+    if (p <= 0) return a <= 0 ? 1 : 0;
+    if (p >= 1) return 1;
+    const lp = Math.log(p);
+    const lq = Math.log(1 - p);
+    let sum = 0;
+    for (let j = a; j <= total; j += 1) {
+      sum += Math.exp(lnFact[total] - lnFact[j] - lnFact[total - j] + j * lp + (total - j) * lq);
+    }
+    return sum;
+  };
+  const solveUpperTail = (a, target) => {
+    let lo = 0;
+    let hi = 1;
+    for (let i = 0; i < 64; i += 1) {
+      const mid = (lo + hi) / 2;
+      if (binomUpperTail(a, mid) < target) lo = mid;
+      else hi = mid;
+    }
+    return (lo + hi) / 2;
+  };
+  const lower = tp === 0 ? 0 : tp === total ? (alpha / 2) ** (1 / total) : solveUpperTail(tp, alpha / 2);
+  const upper = tp === total ? 1 : tp === 0 ? 1 - (alpha / 2) ** (1 / total) : solveUpperTail(tp + 1, 1 - alpha / 2);
+  return {
+    lower: round(lower),
+    upper: round(upper),
+    level,
+    method: 'clopper-pearson',
+    tp,
+    total,
+  };
+}
+
+function routeRecallCi(routeEntry) {
+  if (!routeEntry || routeEntry.valid === false) return null;
+  if (Number.isInteger(routeEntry.tp) && Number.isInteger(routeEntry.fn) && routeEntry.tp + routeEntry.fn > 0) {
+    return clopperPearsonCi(routeEntry.tp, routeEntry.tp + routeEntry.fn);
+  }
+  if (
+    routeEntry.recall_ci &&
+    typeof routeEntry.recall_ci === 'object' &&
+    Number.isFinite(routeEntry.recall_ci.lower) &&
+    Number.isFinite(routeEntry.recall_ci.upper)
+  ) {
+    return routeEntry.recall_ci;
+  }
+  return null;
+}
+
+function pickSuiteRecallCi(byRoute) {
+  if (!byRoute || typeof byRoute !== 'object') return null;
+  const candidates = Object.values(byRoute)
+    .map((g) => ({ g, ci: routeRecallCi(g) }))
+    .filter((x) => x.ci !== null);
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => {
+    const ra = Number.isFinite(a.g.recall) ? a.g.recall : a.ci.tp / a.ci.total;
+    const rb = Number.isFinite(b.g.recall) ? b.g.recall : b.ci.tp / b.ci.total;
+    if (ra !== rb) return ra - rb;
+    return a.ci.lower - b.ci.lower;
+  });
+  return candidates[0].ci;
+}
+
+function insufficientSampleReason(count, ci) {
+  const base = `走样题仅 ${count} 道（需至少 ${LIKENESS_MIN_DEFECT_ITEMS} 道），样本不足，不作可信或不可信结论`;
+  if (!ci) return base;
+  return `${base}（召回率 95% 置信区间 ${(ci.lower * 100).toFixed(1)}%–${(ci.upper * 100).toFixed(1)}%）`;
+}
+
 export function suiteConfig(name, suite = {}) {
   const base = SUITE_DEFAULTS[name] || (name.startsWith('likeness-')
     ? { kind: 'vision', defect: 'character_drift', required_routes: ['video-qc', 'video-qc-b'], max_false_positive: 1 }
@@ -222,10 +333,12 @@ function qwenRequirement(suite) {
     'Qwen4 须在当前题库完成至少两个不同包号的全卷，且每份都及格';
 }
 
-function qualifiedQwen(grade, suite) {
+function qualifiedQwen(grade, suite, suiteName = null) {
   if (!suite || grade?.status !== 'trusted' || grade.stale_after_retire ||
       readbackName(grade.model_readback) !== QWEN) return false;
   const active = activeItems(suite);
+  if ((suiteName ? isLikenessSuite(suiteName) : suite.defect === 'character_drift') &&
+      countActiveDefectItems(active) < LIKENESS_MIN_DEFECT_ITEMS) return false;
   if (!suite.pair_version) return grade.bank === fullBankHash(active) && qualifiedFullPacks(grade.packs, active);
   return grade.bank === bankHash(active) && splits.every(split => {
     const result = grade.splits?.[split];
@@ -239,26 +352,50 @@ function qualifiedQwen(grade, suite) {
 export function resolveTrustForCheck(trust, check, { route, modelReadback, modern = false, withQwen = false, manifestSuite } = {}) {
   const suite = trust?.suites?.[check];
   if (!suite) return { status: 'untrusted', reason: `检查项 ${check} 还没考过` };
+  const likeness = isLikenessSuite(check);
+  const slot = route === 'video-qc' && readbackName(modelReadback) === 'muse-ember-1.1' ? 'video-qc-b' : route;
+  const byRoute = suite.by_route?.[slot];
+  if (likeness && suite.status !== 'pending_retest' && !byRoute?.stale_after_retire) {
+    const activeDefectCount = manifestSuite ? countActiveDefectItems(manifestSuite) : null;
+    const routeDefects =
+      byRoute && Number.isInteger(byRoute.tp) && Number.isInteger(byRoute.fn)
+        ? byRoute.tp + byRoute.fn
+        : null;
+    const ci = routeRecallCi(byRoute) ?? pickSuiteRecallCi(suite.by_route);
+    const underSample =
+      (activeDefectCount !== null && activeDefectCount < LIKENESS_MIN_DEFECT_ITEMS) ||
+      (routeDefects !== null && routeDefects < LIKENESS_MIN_DEFECT_ITEMS) ||
+      suite.status === STATUS_INSUFFICIENT_SAMPLE ||
+      byRoute?.status === STATUS_INSUFFICIENT_SAMPLE;
+    if (underSample && byRoute?.valid !== false) {
+      const defectCount = activeDefectCount ?? routeDefects ?? ci?.total ?? 0;
+      return {
+        status: STATUS_INSUFFICIENT_SAMPLE,
+        reason: insufficientSampleReason(defectCount, ci),
+        recall_ci: ci,
+        defect_items: defectCount,
+        min_defect_items: LIKENESS_MIN_DEFECT_ITEMS,
+      };
+    }
+  }
   if (suite.kind === 'vision' && readbackName(modelReadback) === QWEN && (modern || check === 'hands' || suite.by_model?.[QWEN])) {
-    if (!modern && routes.includes(route) && qualifiedQwen(suite.by_model?.[QWEN], manifestSuite))
+    if (!modern && routes.includes(route) && qualifiedQwen(suite.by_model?.[QWEN], manifestSuite, check))
       return { status: 'trusted', reason: null };
     return { status: 'untrusted', reason: qwenRequirement(manifestSuite) + ' ' + check };
   }
   // 双路汇总留给旧片。新片重新核对 Muse 是否通过当前题库，不能只读单次判卷状态。
   if (modern && suite.kind === 'vision') {
     if (route !== 'video-qc-b' || !manifestSuite ||
-        !qualifiedRoutes(suite, manifestSuite, activeItems(manifestSuite), { modern })) {
+        !qualifiedRoutes(suite, manifestSuite, activeItems(manifestSuite), { modern, suite: check })) {
       return { status: 'untrusted', reason: 'Muse 未通过当前考卷 ' + check };
     }
   } else if (withQwen && check === 'hands' && readbackName(modelReadback) === 'muse-ember-1.1') {
-    if (!manifestSuite || !qualifiedRoutes(suite, manifestSuite, activeItems(manifestSuite), { modern: true }))
+    if (!manifestSuite || !qualifiedRoutes(suite, manifestSuite, activeItems(manifestSuite), { modern: true, suite: check }))
       return { status: 'untrusted', reason: 'Muse 未通过当前手部考卷' };
   } else if (suite.status !== 'trusted') {
     return { status: 'untrusted', reason: `检查项 ${check} 考试状态是 ${suite.status}${suite.retest_reason ? `（${suite.retest_reason}）` : ''}` };
   }
   if (suite.kind !== 'vision') return { status: 'trusted', reason: null };
-  const slot = route === 'video-qc' && readbackName(modelReadback) === 'muse-ember-1.1' ? 'video-qc-b' : route;
-  const byRoute = suite.by_route?.[slot];
   if (!byRoute || byRoute.status !== 'trusted' || byRoute.stale_after_retire) {
     return { status: 'untrusted', reason: `路由 ${route} 没考过 ${check}` };
   }
@@ -800,7 +937,7 @@ function resolveVisionFile(visionPath) {
   return abs;
 }
 
-function recomputeVisionSuiteStatus(entry, cfg, manifestIds, retiredIds = []) {
+function recomputeVisionSuiteStatus(entry, cfg, manifestIds, retiredIds = [], { suite = null, activeDefectCount = null } = {}) {
   const routes = cfg.required_routes || ['video-qc'];
   const byRoute = entry.by_route || {};
   const graded = Object.values(byRoute);
@@ -812,11 +949,25 @@ function recomputeVisionSuiteStatus(entry, cfg, manifestIds, retiredIds = []) {
   const stale = graded.filter(
     (g) => isRouteRetiredStale(g) || manifestIds.some((id) => !(g.covered_items || []).includes(id)),
   );
+  const recall = graded.length ? Math.min(...graded.map((g) => g.recall ?? 0)) : null;
+  const fp = graded.length ? Math.max(...graded.map((g) => g.false_positive ?? 0)) : null;
   let status = 'trusted';
   let reason = null;
   if (graded.length === 0) {
     status = 'untrusted';
     reason = '还没有判卷记录';
+  } else if (stale.length > 0 && isLikenessSuite(suite) && activeDefectCount !== null && activeDefectCount < LIKENESS_MIN_DEFECT_ITEMS) {
+    status = 'pending_retest';
+    reason = stale.some(isRouteRetiredStale) ? '考卷有变动（撤下题目），要重考' : '考卷有新题（漏检回灌），要重考';
+  } else if (isLikenessSuite(suite) && activeDefectCount !== null && activeDefectCount < LIKENESS_MIN_DEFECT_ITEMS) {
+    const hasValidKnown = graded.some((g) => g.valid !== false && isReadbackKnown(g.model_readback));
+    if (hasValidKnown) {
+      status = STATUS_INSUFFICIENT_SAMPLE;
+      reason = insufficientSampleReason(activeDefectCount, pickSuiteRecallCi(byRoute));
+    } else {
+      status = 'untrusted';
+      reason = '有路由没考过';
+    }
   } else if (graded.some((g) => g.status !== 'trusted')) {
     status = 'untrusted';
     reason = '有路由没考过';
@@ -827,8 +978,6 @@ function recomputeVisionSuiteStatus(entry, cfg, manifestIds, retiredIds = []) {
     status = 'pending_retest';
     reason = stale.some(isRouteRetiredStale) ? '考卷有变动（撤下题目），要重考' : '考卷有新题（漏检回灌），要重考';
   }
-  const recall = graded.length ? Math.min(...graded.map((g) => g.recall ?? 0)) : null;
-  const fp = graded.length ? Math.max(...graded.map((g) => g.false_positive ?? 0)) : null;
   return { status, reason, recall, false_positive: fp };
 }
 
@@ -896,9 +1045,24 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
     rows.push({ id: k.id, exam_item: k.exam_item, truth: k.has_defect, said });
   }
   const recall = tp + fn > 0 ? tp / (tp + fn) : null;
+  const likeness = isLikenessSuite(suite);
+  const activeDefectCount = likeness ? active.filter((i) => i.answer?.has_defect === true).length : null;
+  const gradedDefectCount = tp + fn;
+  const recallCi = likeness && check.valid ? clopperPearsonCi(tp, gradedDefectCount) : null;
+  const sampleInsufficient =
+    likeness &&
+    (activeDefectCount < LIKENESS_MIN_DEFECT_ITEMS || gradedDefectCount < LIKENESS_MIN_DEFECT_ITEMS);
   const routeOk = check.valid && recall === 1 && fp <= Math.min(1, cfg.max_false_positive ?? 1) && isReadbackKnown(verifierModel);
+  let routeStatus;
+  if (!check.valid || !isReadbackKnown(verifierModel)) {
+    routeStatus = 'untrusted';
+  } else if (sampleInsufficient) {
+    routeStatus = STATUS_INSUFFICIENT_SAMPLE;
+  } else {
+    routeStatus = routeOk ? 'trusted' : 'untrusted';
+  }
   const routeEntry = {
-    status: routeOk ? 'trusted' : 'untrusted',
+    status: routeStatus,
     model_readback: isReadbackKnown(verifierModel) ? String(verifierModel).trim() : null,
     pack_id: pid,
     graded_at: gradedAt,
@@ -911,7 +1075,18 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
     tn,
     covered_items: key.manifest_items || key.items.map((i) => i.exam_item),
     vision_sha256: sha256File(abs),
-    ...(isReadbackKnown(verifierModel) ? {} : { note: '读不回实际模型，不能作为可信依据' }),
+    ...(likeness
+      ? {
+          recall_ci: recallCi,
+          defect_items: gradedDefectCount,
+          min_defect_items: LIKENESS_MIN_DEFECT_ITEMS,
+        }
+      : {}),
+    ...(!isReadbackKnown(verifierModel)
+      ? { note: '读不回实际模型，不能作为可信依据' }
+      : routeStatus === STATUS_INSUFFICIENT_SAMPLE
+        ? { note: insufficientSampleReason(Math.min(activeDefectCount, gradedDefectCount), recallCi) }
+        : {}),
   };
   const trust = readTrust(libDir);
   const prev = trust.suites[suite] || { kind: cfg.kind, by_route: {} };
@@ -928,7 +1103,12 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
     entry[field][slot] = {
       model_readback: routeEntry.model_readback, bank, packs,
       ...(old?.splits ? { splits: old.splits, split_bank: old.split_bank ?? old.bank } : {}),
-      status: qualifiedFullPacks(packs, active) ? 'trusted' : 'untrusted',
+      ...(likeness ? { recall_ci: recallCi, defect_items: gradedDefectCount, min_defect_items: LIKENESS_MIN_DEFECT_ITEMS } : {}),
+      status: sampleInsufficient && check.valid
+        ? STATUS_INSUFFICIENT_SAMPLE
+        : qualifiedFullPacks(packs, active)
+          ? 'trusted'
+          : 'untrusted',
     };
   } else if (key.split) {
     // 单卷登记后 bank 指向单卷，保留的分集只按其原题库指纹复用。
@@ -939,17 +1119,31 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
     entry[field][slot] = {
       ...routeEntry, splits: results, bank: key.bank,
       ...(qwen && old?.packs ? { packs: old.packs } : {}),
-      status: splits.every(p => results[p]?.status === 'trusted') ? 'trusted' : 'untrusted',
+      status: sampleInsufficient && check.valid && isReadbackKnown(verifierModel)
+        ? STATUS_INSUFFICIENT_SAMPLE
+        : splits.every(p => results[p]?.status === 'trusted')
+          ? 'trusted'
+          : 'untrusted',
       covered_items: grades.flatMap(g => g.covered_items),
       recall: Math.min(...grades.map(g => g.recall ?? 0)),
       false_positive: Math.max(...grades.map(g => g.false_positive)),
     };
   }
   if (qwen) {
-    entry.status ??= 'untrusted';
+    entry.status ??= sampleInsufficient && check.valid ? STATUS_INSUFFICIENT_SAMPLE : 'untrusted';
     trust.suites[suite] = entry;
     writeTrust(libDir, trust);
-    const qualified = qualifiedQwen(entry[field][slot], s);
+    if (sampleInsufficient && check.valid) {
+      return {
+        suite,
+        route,
+        ...routeEntry,
+        rows,
+        suite_status: STATUS_INSUFFICIENT_SAMPLE,
+        suite_reason: insufficientSampleReason(activeDefectCount, recallCi),
+      };
+    }
+    const qualified = qualifiedQwen(entry[field][slot], s, suite);
     return { suite, route, ...routeEntry, rows, suite_status: qualified ? 'trusted' : 'untrusted',
       suite_reason: qualified ? null : qwenRequirement(s) };
   }
@@ -961,8 +1155,9 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
     { ...cfg, required_routes: routes },
     active.map(i => i.id),
     retired.map(i => i.id),
+    { suite, activeDefectCount },
   );
-  if (agg.status === 'trusted' && !qualifiedRoutes(entry, s, active)) {
+  if (agg.status === 'trusted' && !qualifiedRoutes(entry, s, active, { suite })) {
     agg.status = 'untrusted';
     agg.reason = '双路模型必须独立且通过同一版本的所有分集';
   }
@@ -971,6 +1166,11 @@ export function gradeExam({ suite: suiteArg, visionPath, verifierModel, route, p
   entry.recall = agg.recall;
   entry.false_positive = agg.false_positive;
   entry.tested_at = gradedAt;
+  if (likeness) {
+    entry.recall_ci = pickSuiteRecallCi(entry.by_route);
+    entry.defect_items = activeDefectCount;
+    entry.min_defect_items = LIKENESS_MIN_DEFECT_ITEMS;
+  }
   trust.suites[suite] = entry;
   writeTrust(libDir, trust);
   return { suite, route, ...routeEntry, rows, suite_status: entry.status, suite_reason: entry.retest_reason };
@@ -985,31 +1185,92 @@ export function examStatus({ suite: suiteArg, env = process.env, configPath } = 
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'NO_EXAM_RESULT', `考卷 ${suite} 还没有考试结果`);
   }
   const manifest = readManifest(libDir);
-  const manifestRetired = summarizeRetiredItems(manifest.suites?.[suite]);
-  const byModel = entry.by_model;
-  if (byModel?.[QWEN]?.packs && !qualifiedQwen(byModel[QWEN], manifest.suites?.[suite]))
-    byModel[QWEN].status = 'untrusted';
+  const manifestSuite = manifest.suites?.[suite];
+  const manifestRetired = summarizeRetiredItems(manifestSuite);
+  const likeness = isLikenessSuite(suite);
+  const activeDefectCount = likeness && manifestSuite ? countActiveDefectItems(manifestSuite) : null;
+  const byModel = entry.by_model ? structuredClone(entry.by_model) : undefined;
+  if (byModel?.[QWEN]?.packs && !qualifiedQwen(byModel[QWEN], manifestSuite, suite)) {
+    byModel[QWEN].status =
+      likeness && activeDefectCount !== null && activeDefectCount < LIKENESS_MIN_DEFECT_ITEMS
+        ? STATUS_INSUFFICIENT_SAMPLE
+        : 'untrusted';
+  }
   const retiredItems = manifestRetired.length
     ? manifestRetired
     : (Array.isArray(entry.retired_items) ? entry.retired_items : []);
-  const models = entry.by_route
-    ? Object.fromEntries(Object.entries(entry.by_route).map(([r, v]) => [r, v.model_readback]))
+  let byRoute = entry.by_route;
+  let status = entry.status;
+  let reason = entry.retest_reason ?? null;
+  let suiteRecallCi;
+  let defectItems;
+  if (likeness) {
+    if (entry.by_route && typeof entry.by_route === 'object') {
+      byRoute = Object.fromEntries(
+        Object.entries(entry.by_route).map(([r, v]) => {
+          const ci = routeRecallCi(v);
+          const routeDefects =
+            Number.isInteger(v?.tp) && Number.isInteger(v?.fn) ? v.tp + v.fn : activeDefectCount;
+          const underSample =
+            (activeDefectCount !== null && activeDefectCount < LIKENESS_MIN_DEFECT_ITEMS) ||
+            (routeDefects !== null && routeDefects < LIKENESS_MIN_DEFECT_ITEMS);
+          const nextStatus =
+            underSample && v?.valid !== false && isReadbackKnown(v?.model_readback) && !v?.stale_after_retire
+              ? STATUS_INSUFFICIENT_SAMPLE
+              : v?.status;
+          const next = {
+            ...v,
+            status: nextStatus,
+            recall_ci: ci,
+            defect_items: routeDefects,
+            min_defect_items: LIKENESS_MIN_DEFECT_ITEMS,
+          };
+          if (nextStatus === STATUS_INSUFFICIENT_SAMPLE && !next.note) {
+            next.note = insufficientSampleReason(activeDefectCount ?? routeDefects ?? 0, ci);
+          }
+          return [r, next];
+        }),
+      );
+    }
+    suiteRecallCi = pickSuiteRecallCi(byRoute);
+    defectItems = activeDefectCount ?? suiteRecallCi?.total ?? null;
+    const gradedRoutes = byRoute ? Object.values(byRoute) : [];
+    const hasValidKnown = gradedRoutes.some((g) => g.valid !== false && isReadbackKnown(g.model_readback));
+    const suiteUnderSample =
+      (activeDefectCount !== null && activeDefectCount < LIKENESS_MIN_DEFECT_ITEMS) ||
+      (activeDefectCount === null &&
+        gradedRoutes.length > 0 &&
+        gradedRoutes.some((g) => Number.isInteger(g.tp) && Number.isInteger(g.fn) && g.tp + g.fn < LIKENESS_MIN_DEFECT_ITEMS));
+    if (status !== 'pending_retest' && suiteUnderSample && hasValidKnown) {
+      status = STATUS_INSUFFICIENT_SAMPLE;
+      reason = insufficientSampleReason(defectItems ?? 0, suiteRecallCi);
+    }
+  }
+  const models = byRoute
+    ? Object.fromEntries(Object.entries(byRoute).map(([r, v]) => [r, v.model_readback]))
     : undefined;
   return {
     suite,
-    status: entry.status,
+    status,
     kind: entry.kind,
     recall: entry.recall ?? null,
+    ...(likeness
+      ? {
+          recall_ci: suiteRecallCi ?? null,
+          defect_items: defectItems,
+          min_defect_items: LIKENESS_MIN_DEFECT_ITEMS,
+        }
+      : {}),
     false_positive: entry.false_positive ?? null,
     margin_ratio: entry.margin_ratio ?? null,
     events_found: entry.events_found ?? null,
     tested_at: entry.tested_at ?? null,
-    ...(entry.retest_reason ? { reason: entry.retest_reason } : {}),
+    ...(reason ? { reason } : {}),
     ...(entry.pending_items?.length ? { pending_items: entry.pending_items } : {}),
     ...(retiredItems.length ? { retired_items: retiredItems } : {}),
     ...(entry.threshold !== undefined ? { threshold: entry.threshold } : {}),
-    ...(models ? { models, by_route: entry.by_route } : {}),
-    ...(entry.by_model ? { by_model: entry.by_model } : {}),
+    ...(models ? { models, by_route: byRoute } : {}),
+    ...(byModel ? { by_model: byModel } : {}),
   };
 }
 
@@ -1770,8 +2031,10 @@ function bankHash(active) {
   return sha256Buffer(Buffer.from(JSON.stringify(active.map(i => [i.id,i.sha256,i.pair,i.split,i.answer]))));
 }
 
-export function qualifiedRoutes(entry, s, active, { modern = false } = {}) {
+export function qualifiedRoutes(entry, s, active, { modern = false, suite = null } = {}) {
   if (!active.length) return false;
+  if ((suite ? isLikenessSuite(suite) : s?.defect === 'character_drift') &&
+      countActiveDefectItems(active) < LIKENESS_MIN_DEFECT_ITEMS) return false;
   const retiredIds = new Set((s?.items || []).filter(isItemRetired).map(i => i.id));
   const grades = (modern ? ['video-qc-b'] : routes).map(r => entry?.by_route?.[r]);
   return grades.every(g => g?.status === 'trusted' && !g.stale_after_retire && g.recall === 1 && g.false_positive <= 1 &&
@@ -1831,6 +2094,22 @@ export function evaluateSuiteRouteTrust(
   const normalizedTrust = normalizedEntry
     ? { ...trustState, suites: { ...(trustState?.suites || {}), [suite]: normalizedEntry } }
     : trustState;
+  const likeness = isLikenessSuite(suite);
+  const activeDefectCount = likeness && manifestSuite ? active.filter((i) => i.answer?.has_defect === true).length : null;
+  const withLikenessMeta = (obj, byRouteObj) => {
+    if (!likeness) return obj;
+    const ci = routeRecallCi(byRouteObj);
+    const routeDefects =
+      byRouteObj && Number.isInteger(byRouteObj.tp) && Number.isInteger(byRouteObj.fn)
+        ? byRouteObj.tp + byRouteObj.fn
+        : activeDefectCount;
+    return {
+      ...obj,
+      recall_ci: ci,
+      defect_items: activeDefectCount ?? routeDefects ?? null,
+      min_defect_items: LIKENESS_MIN_DEFECT_ITEMS,
+    };
+  };
 
   const withQwen = !modern && targetRoutes.some(route => qwenSeats.has(route));
   const routeResults = targetRoutes.map((route) => {
@@ -1838,76 +2117,162 @@ export function evaluateSuiteRouteTrust(
       const checked = resolveTrustForCheck(normalizedTrust, suite, {
         route, modelReadback: QWEN, withQwen, manifestSuite,
       });
+      if (checked.status === STATUS_INSUFFICIENT_SAMPLE) {
+        return withLikenessMeta(
+          {
+            route,
+            model_readback: QWEN,
+            status: STATUS_INSUFFICIENT_SAMPLE,
+            code: 'EXAM_INSUFFICIENT_SAMPLE',
+            reason: checked.reason,
+          },
+          normalizedEntry?.by_model?.[QWEN],
+        );
+      }
       const trusted = Boolean(manifestSuite && normalizedEntry?.by_model?.[QWEN] && checked.status === 'trusted');
-      return {
-        route, model_readback: QWEN, status: trusted ? 'trusted' : 'untrusted',
-        code: trusted ? null : 'EXAM_UNTRUSTED',
-        reason: trusted ? null : checked.reason || qwenRequirement(manifestSuite),
-      };
+      return withLikenessMeta(
+        {
+          route, model_readback: QWEN, status: trusted ? 'trusted' : 'untrusted',
+          code: trusted ? null : 'EXAM_UNTRUSTED',
+          reason: trusted ? null : checked.reason || qwenRequirement(manifestSuite),
+        },
+        normalizedEntry?.by_model?.[QWEN],
+      );
     }
     if (!normalizedEntry) {
-      return {
-        route,
-        status: 'untrusted',
-        model_readback: null,
-        code: 'NO_EXAM_RESULT',
-        reason: `考卷 ${suite} 还没考过`,
-      };
+      return withLikenessMeta(
+        {
+          route,
+          status: 'untrusted',
+          model_readback: null,
+          code: 'NO_EXAM_RESULT',
+          reason: `考卷 ${suite} 还没考过`,
+        },
+        null,
+      );
     }
     const byRoute = normalizedEntry.by_route?.[route];
     if (!byRoute) {
-      return {
-        route,
-        status: 'untrusted',
-        model_readback: null,
-        code: 'EXAM_ROUTE_MISSING',
-        reason: `路由 ${route} 还没有 ${suite} 的考试记录`,
-      };
+      return withLikenessMeta(
+        {
+          route,
+          status: 'untrusted',
+          model_readback: null,
+          code: 'EXAM_ROUTE_MISSING',
+          reason: `路由 ${route} 还没有 ${suite} 的考试记录`,
+        },
+        null,
+      );
     }
     const readback = isReadbackKnown(byRoute.model_readback) ? String(byRoute.model_readback).trim() : null;
     if (byRoute.stale_after_retire) {
-      return {
-        route,
-        status: 'pending_retest',
-        model_readback: readback,
-        code: 'EXAM_STALE',
-        reason: `路由 ${route} 的 ${suite} 考卷已撤题，需重考`,
-      };
+      return withLikenessMeta(
+        {
+          route,
+          status: 'pending_retest',
+          model_readback: readback,
+          code: 'EXAM_STALE',
+          reason: `路由 ${route} 的 ${suite} 考卷已撤题，需重考`,
+        },
+        byRoute,
+      );
+    }
+    if (likeness && byRoute.valid !== false && readback) {
+      if (manifestSuite && Array.isArray(byRoute.covered_items)) {
+        if (active.some((i) => !byRoute.covered_items.includes(i.id))) {
+          return withLikenessMeta(
+            {
+              route,
+              status: 'pending_retest',
+              model_readback: readback,
+              code: 'EXAM_STALE',
+              reason: `路由 ${route} 的 ${suite} 考卷未覆盖全部当前考题，需重考`,
+            },
+            byRoute,
+          );
+        }
+        if (byRoute.covered_items.some((id) => retiredIds.has(id))) {
+          return withLikenessMeta(
+            {
+              route,
+              status: 'pending_retest',
+              model_readback: readback,
+              code: 'EXAM_STALE',
+              reason: `路由 ${route} 的 ${suite} 考卷包含已撤下题目，需重考`,
+            },
+            byRoute,
+          );
+        }
+      }
+      const routeDefects =
+        Number.isInteger(byRoute.tp) && Number.isInteger(byRoute.fn)
+          ? byRoute.tp + byRoute.fn
+          : activeDefectCount;
+      const underSample =
+        (activeDefectCount !== null && activeDefectCount < LIKENESS_MIN_DEFECT_ITEMS) ||
+        (routeDefects !== null && routeDefects < LIKENESS_MIN_DEFECT_ITEMS) ||
+        byRoute.status === STATUS_INSUFFICIENT_SAMPLE;
+      if (underSample) {
+        const ci = routeRecallCi(byRoute);
+        const count = activeDefectCount ?? routeDefects ?? ci?.total ?? 0;
+        return withLikenessMeta(
+          {
+            route,
+            status: STATUS_INSUFFICIENT_SAMPLE,
+            model_readback: readback,
+            code: 'EXAM_INSUFFICIENT_SAMPLE',
+            reason: insufficientSampleReason(count, ci),
+          },
+          byRoute,
+        );
+      }
     }
     if (byRoute.status !== 'trusted') {
-      return {
-        route,
-        status: byRoute.status || 'untrusted',
-        model_readback: readback,
-        code: 'EXAM_UNTRUSTED',
-        reason: `路由 ${route} 的 ${suite} 考试状态是 ${byRoute.status || 'untrusted'}`,
-      };
+      return withLikenessMeta(
+        {
+          route,
+          status: byRoute.status || 'untrusted',
+          model_readback: readback,
+          code: 'EXAM_UNTRUSTED',
+          reason: `路由 ${route} 的 ${suite} 考试状态是 ${byRoute.status || 'untrusted'}`,
+        },
+        byRoute,
+      );
     }
     if (!readback) {
-      return {
-        route,
-        status: 'untrusted',
-        model_readback: null,
-        code: 'EXAM_UNKNOWN_MODEL',
-        reason: `路由 ${route} 缺少 ${suite} 的考试读回模型`,
-      };
+      return withLikenessMeta(
+        {
+          route,
+          status: 'untrusted',
+          model_readback: null,
+          code: 'EXAM_UNKNOWN_MODEL',
+          reason: `路由 ${route} 缺少 ${suite} 的考试读回模型`,
+        },
+        byRoute,
+      );
     }
     if (
       byRoute.recall !== 1 || !(byRoute.false_positive <= 1)
     ) {
-      return {
-        route,
-        status: 'untrusted',
-        model_readback: readback,
-        code: 'EXAM_UNTRUSTED',
-        reason: `路由 ${route} 的 ${suite} 成绩未达标（recall=${byRoute.recall}，false_positive=${byRoute.false_positive}）`,
-      };
+      return withLikenessMeta(
+        {
+          route,
+          status: 'untrusted',
+          model_readback: readback,
+          code: 'EXAM_UNTRUSTED',
+          reason: `路由 ${route} 的 ${suite} 成绩未达标（recall=${byRoute.recall}，false_positive=${byRoute.false_positive}）`,
+        },
+        byRoute,
+      );
     }
     if (!manifestSuite || !Array.isArray(byRoute.covered_items)) {
-      return {
-        route, status: 'untrusted', model_readback: readback, code: 'EXAM_UNTRUSTED',
-        reason: !manifestSuite ? `考卷清单缺少 ${suite}` : `路由 ${route} 的 ${suite} 缺少考题覆盖记录`,
-      };
+      return withLikenessMeta(
+        {
+          route, status: 'untrusted', model_readback: readback, code: 'EXAM_UNTRUSTED',
+          reason: !manifestSuite ? `考卷清单缺少 ${suite}` : `路由 ${route} 的 ${suite} 缺少考题覆盖记录`,
+        },
+        byRoute,
+      );
     }
     if (modern) {
       const checked = resolveTrustForCheck(normalizedTrust, suite, {
@@ -1916,52 +2281,73 @@ export function evaluateSuiteRouteTrust(
         modern: true,
         manifestSuite,
       });
-      return checked.status === 'trusted'
-        ? { route, status: 'trusted', model_readback: readback, code: null, reason: null }
-        : { route, status: 'untrusted', model_readback: readback, code: 'EXAM_UNTRUSTED', reason: checked.reason };
+      return withLikenessMeta(
+        checked.status === 'trusted'
+          ? { route, status: 'trusted', model_readback: readback, code: null, reason: null }
+          : {
+              route,
+              status: checked.status === STATUS_INSUFFICIENT_SAMPLE ? STATUS_INSUFFICIENT_SAMPLE : 'untrusted',
+              model_readback: readback,
+              code: checked.status === STATUS_INSUFFICIENT_SAMPLE ? 'EXAM_INSUFFICIENT_SAMPLE' : 'EXAM_UNTRUSTED',
+              reason: checked.reason,
+            },
+        byRoute,
+      );
     }
     if (manifestSuite) {
       if (active.length === 0) {
-        return {
-          route,
-          status: 'untrusted',
-          model_readback: readback,
-          code: 'NO_ACTIVE_ITEMS',
-          reason: `考卷 ${suite} 没有可用考题`,
-        };
+        return withLikenessMeta(
+          {
+            route,
+            status: 'untrusted',
+            model_readback: readback,
+            code: 'NO_ACTIVE_ITEMS',
+            reason: `考卷 ${suite} 没有可用考题`,
+          },
+          byRoute,
+        );
       }
       if (active.some((i) => !byRoute.covered_items.includes(i.id))) {
-        return {
-          route,
-          status: 'pending_retest',
-          model_readback: readback,
-          code: 'EXAM_STALE',
-          reason: `路由 ${route} 的 ${suite} 考卷未覆盖全部当前考题，需重考`,
-        };
+        return withLikenessMeta(
+          {
+            route,
+            status: 'pending_retest',
+            model_readback: readback,
+            code: 'EXAM_STALE',
+            reason: `路由 ${route} 的 ${suite} 考卷未覆盖全部当前考题，需重考`,
+          },
+          byRoute,
+        );
       }
       if (byRoute.covered_items.some((id) => retiredIds.has(id))) {
-        return {
-          route,
-          status: 'pending_retest',
-          model_readback: readback,
-          code: 'EXAM_STALE',
-          reason: `路由 ${route} 的 ${suite} 考卷包含已撤下题目，需重考`,
-        };
+        return withLikenessMeta(
+          {
+            route,
+            status: 'pending_retest',
+            model_readback: readback,
+            code: 'EXAM_STALE',
+            reason: `路由 ${route} 的 ${suite} 考卷包含已撤下题目，需重考`,
+          },
+          byRoute,
+        );
       }
       if (
         manifestSuite.pair_version &&
         (byRoute.bank !== bankHash(active) || !splits.every((p) => byRoute.splits?.[p]?.status === 'trusted'))
       ) {
-        return {
-          route,
-          status: 'untrusted',
-          model_readback: readback,
-          code: 'EXAM_UNTRUSTED',
-          reason: `路由 ${route} 的 ${suite} 成对考卷未通过当前版本全部分集`,
-        };
+        return withLikenessMeta(
+          {
+            route,
+            status: 'untrusted',
+            model_readback: readback,
+            code: 'EXAM_UNTRUSTED',
+            reason: `路由 ${route} 的 ${suite} 成对考卷未通过当前版本全部分集`,
+          },
+          byRoute,
+        );
       }
     }
-    return { route, status: 'trusted', model_readback: readback, code: null, reason: null };
+    return withLikenessMeta({ route, status: 'trusted', model_readback: readback, code: null, reason: null }, byRoute);
   });
 
   // 迁入/旧片在各单路自查通过后，再复核双路整体判据（如双路模型独立性、整卷 pending_retest 等）。
@@ -1989,7 +2375,7 @@ export function evaluateSuiteRouteTrust(
         (!allowSameModel || new Set(qwenSeats.values()).size !== qwenSeats.size)) {
       aggregateFailure = '两席 Qwen4 须由不同会话验片，且镜头须有已签同模型裁定约定';
     }
-    if (!withQwen && !aggregateFailure && !qualifiedRoutes(normalizedEntry, manifestSuite, active)) {
+    if (!withQwen && !aggregateFailure && !qualifiedRoutes(normalizedEntry, manifestSuite, active, { suite })) {
       aggregateFailure = '双路模型必须独立且通过同一版本的所有分集';
     }
     if (aggregateFailure) {
@@ -2004,12 +2390,28 @@ export function evaluateSuiteRouteTrust(
     }
   }
 
+  let suiteStatus = normalizedEntry?.status ?? 'untrusted';
+  if (
+    likeness &&
+    suiteStatus !== 'pending_retest' &&
+    routeResults.some((r) => r.status === STATUS_INSUFFICIENT_SAMPLE)
+  ) {
+    suiteStatus = STATUS_INSUFFICIENT_SAMPLE;
+  }
+
   return {
     ok: routeResults.every((r) => r.status === 'trusted'),
     suite,
     modern,
     required_routes: targetRoutes,
-    suite_status: normalizedEntry?.status ?? 'untrusted',
+    suite_status: suiteStatus,
+    ...(likeness
+      ? {
+          recall_ci: pickSuiteRecallCi(normalizedEntry?.by_route),
+          defect_items: activeDefectCount,
+          min_defect_items: LIKENESS_MIN_DEFECT_ITEMS,
+        }
+      : {}),
     routes: routeResults,
   };
 }

@@ -7,6 +7,7 @@ import { sha256File } from './film.mjs';
 import { runFfmpegCommand } from './frames.mjs';
 import { readOrders } from './audit.mjs';
 import { isFilmWidePreview, registerFilmPreview } from './orders.mjs';
+import { collectFilmLikenessObservations } from './qc-vision.mjs';
 import { buildRoughCut } from './candidate-cut.mjs';
 
 const present = value => typeof value === 'string' && value.trim().length > 0;
@@ -69,7 +70,7 @@ export function confirmation(preview, video, images, media) {
     buttons:['通过','要改'].map(label => ({label,send:label + ' 第' + preview.segment + '段 ' + preview.card}))}, media);
 }
 
-export function filmConfirmation(preview, video, images = [], media) {
+export function filmConfirmation(preview, video, images = [], media, observations = []) {
   requireDelivery(
     present(preview?.card) &&
       preview.scope === 'film' &&
@@ -77,6 +78,7 @@ export function filmConfirmation(preview, video, images = [], media) {
       preview.segments.length > 0 &&
       preview.segments.every(s => present(s?.segment) && SHA256_RE.test(String(s?.sha256 || ''))) &&
       Array.isArray(images) &&
+      Array.isArray(observations) &&
       present(video),
     '全片确认卡不完整',
   );
@@ -103,6 +105,7 @@ export function filmConfirmation(preview, video, images = [], media) {
     card: preview.card,
     video,
     ...(images.length ? { images } : {}),
+    ...(observations.length ? { observations } : {}),
     segments,
     title,
     buttons,
@@ -153,13 +156,27 @@ export function prepare(dir, input, env = process.env) {
   }
   const original = checkedFile(dir, preview.video);
   requireDelivery(sha256File(original) === preview.sha256, '视频校验失败');
-  const orders = preview.images?.length ? readOrders(dir) : [];
+  const observations = isFilmWide
+    ? collectFilmLikenessObservations(dir, {
+        shots: (preview.segments ?? []).flatMap(s => (Array.isArray(s?.shots) ? s.shots : [])),
+      })
+    : [];
+  const orders = (preview.images?.length || observations.length) ? readOrders(dir) : [];
   const images = (preview.images ?? []).map(i => {
     const path = checkedFile(dir, i?.file);
     requireDelivery(sha256File(path) === i.sha256, '图片校验失败');
     rejectQuarantined(orders, i.sha256);
     return path;
   });
+  for (const obs of observations) {
+    requireDelivery(Array.isArray(obs.crops) && obs.crops.length > 0, `观察项 ${obs.shot}（${obs.item}）缺少放大裁图`);
+    for (const crop of obs.crops) {
+      const path = checkedFile(dir, crop?.path);
+      requireDelivery(sha256File(path) === crop.sha256, `观察项放大裁图校验失败：${crop?.path}`);
+      rejectQuarantined(orders, crop.sha256);
+      if (!images.includes(path)) images.push(path);
+    }
+  }
   const folder = checkedDirectory(join(resolveStateDir({ env }), '.previews'), true);
   const output = mkdtempSync(join(folder, 'mobile-'));
   const name = preview.sha256 + '.mobile.mp4';
@@ -170,11 +187,12 @@ export function prepare(dir, input, env = process.env) {
     ? withUi({sender:'BUILD', video, title:'最终成片', buttons:['通过','要改'].map(label =>
       ({label, send:label + ' 成片 ' + preview.sha256}))}, input.media)
     : isFilmWide
-      ? filmConfirmation(preview, video, images, input.media)
+      ? filmConfirmation(preview, video, images, input.media, observations)
       : confirmation(preview, video, images, input.media);
   return {
     target,
     ...(isFilmWide ? { scope: 'film', card_id: preview.card, segments: card.segments } : {}),
+    ...(isFilmWide && observations.length ? { observations } : {}),
     ...(reusedCandidate !== undefined ? { reused_candidate: reusedCandidate } : {}),
     video,
     sha256:sha256File(checkedFile(output, name)),
