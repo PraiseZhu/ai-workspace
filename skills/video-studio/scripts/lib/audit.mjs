@@ -1812,6 +1812,8 @@ export function buildLineageIndex(orders) {
     while (changed) {
       changed = false;
       for (const [sha, candidates] of deriveCandidatesBySha.entries()) {
+        // 已有非派生来路或已定下派生来路的指纹不再改判。后来的派生只能依赖更早落地的父图，来路不会成环。
+        if (priorNonDerive.has(sha) || groundedDeriveWinner.has(sha)) continue;
         let winner = null;
         for (const cand of candidates) {
           if (!cand._deriveValid) continue;
@@ -1822,27 +1824,22 @@ export function buildLineageIndex(orders) {
           if (allParentsGrounded) winner = cand;
         }
         if (winner) {
-          const prevWinner = groundedDeriveWinner.get(sha);
-          if (prevWinner !== winner) {
-            groundedDeriveWinner.set(sha, winner);
-            changed = true;
-          }
-          if (!grounded.has(sha)) {
-            grounded.add(sha);
-            changed = true;
-          }
+          groundedDeriveWinner.set(sha, winner);
+          grounded.add(sha);
+          changed = true;
         }
       }
     }
     for (const [sha, entry] of [...bySha.entries()]) {
       if (!entry._hasImportDerive) continue;
       const winner = groundedDeriveWinner.get(sha);
-      if (winner) {
+      const prior = priorNonDerive.get(sha) || directReceipts.get(sha);
+      if (prior) {
+        bySha.set(sha, prior);
+      } else if (winner) {
         bySha.set(sha, winner);
       } else {
-        const prior = priorNonDerive.get(sha) || directReceipts.get(sha);
-        if (prior) bySha.set(sha, prior);
-        else bySha.delete(sha);
+        bySha.delete(sha);
       }
     }
   }
@@ -2024,10 +2021,11 @@ export function collectShotOwnedOrderBySha(filmDir, rows, shot) {
   return ownedBySha;
 }
 
-export function traceLineage(orders, targetSha, { index: prebuiltIndex } = {}) {
+export function traceLineage(orders, targetSha, { index: prebuiltIndex, ancestors } = {}) {
   const sha = String(targetSha ?? '').trim().toLowerCase();
   const index = prebuiltIndex || buildLineageIndex(orders);
-  if (!index.has(sha)) {
+  // 多父图递归时带上当前路径，账本被手改出环也只会判成没有来路，不会无限递归。
+  if (!index.has(sha) || ancestors?.has(sha)) {
     return {
       found: false,
       sha256: sha,
@@ -2052,19 +2050,20 @@ export function traceLineage(orders, targetSha, { index: prebuiltIndex } = {}) {
   chain.reverse();
   const steps = chain.map((node) => node.step);
   const leaf = chain[chain.length - 1];
+  const path = new Set([...(ancestors ?? []), sha]);
   const spliceInputs =
     leaf?.source === 'splice' && Array.isArray(leaf.input_shas)
-      ? leaf.input_shas.map((inputSha) => traceLineage(orders, inputSha, { index }))
+      ? leaf.input_shas.map((inputSha) => traceLineage(orders, inputSha, { index, ancestors: path }))
       : undefined;
   const isMultiSourceDerive =
     leaf?.source === 'derive' &&
     Array.isArray(leaf.auxiliary_input_shas) &&
     leaf.auxiliary_input_shas.length > 0;
   const primaryInput = isMultiSourceDerive
-    ? traceLineage(orders, leaf.input_sha, { index })
+    ? traceLineage(orders, leaf.input_sha, { index, ancestors: path })
     : undefined;
   const auxiliaryInputs = isMultiSourceDerive
-    ? leaf.auxiliary_input_shas.map((inputSha) => traceLineage(orders, inputSha, { index }))
+    ? leaf.auxiliary_input_shas.map((inputSha) => traceLineage(orders, inputSha, { index, ancestors: path }))
     : undefined;
   const isManualDerive = leaf?.source === 'derive' && Boolean(leaf.manual_no_script);
   const isImportDerive =
@@ -2073,7 +2072,7 @@ export function traceLineage(orders, targetSha, { index: prebuiltIndex } = {}) {
     Array.isArray(leaf.input_shas) &&
     leaf.input_shas.length > 0;
   const importDeriveInputs = isImportDerive
-    ? leaf.input_shas.map((inputSha) => traceLineage(orders, inputSha, { index }))
+    ? leaf.input_shas.map((inputSha) => traceLineage(orders, inputSha, { index, ancestors: path }))
     : undefined;
   return {
     found: true,

@@ -72,13 +72,13 @@ node skills/video-studio/scripts/vs.mjs import \
 调用 `vs.mjs import --derive <说明.json>` 时，工具按以下顺序校验，任一项不通过即拒收（退出码 `3`，不写 `orders.jsonl`）：
 
 1. **目标边界、静帧与作废检查**：待导入文件必须位于片子目录内、无软链、不在 `review/` 下、且为有效静帧图片（`.png` 逐块校验 CRC 并按扫描线长度解压像素；`.jpg`/`.jpeg` 须以结束标记收尾、`.webp` 须块结构完整且只有一帧，并都交 `ffmpeg` 从内存实际解码；动图一律拒收）；其 SHA-256 不得出现在收图更正作废清单（`voided_files`）或历史导入作废记录（`import_void`）中（否则报 `VOIDED_IMAGE`）。
-2. **脚本与父图核验**：派生脚本须为已落实沙盒隔离的 Node 脚本（`.mjs`/`.js`/`.cjs`）；全部顶层 `parents` 均须真实存在、无软链、位于片子目录内且为有效静帧图片；每张父图不得位于 `review/` 下、不得在历史 `voided_files` 或 `import_void` 中、不得与待导入目标字节完全相同（禁止原图自引用派生）、必须在 `orders.jsonl` 有合法来路、且本身不能是审阅图副本（`checkReviewCopy` 通过）。
+2. **脚本与父图核验**：派生脚本须为已落实沙盒隔离的 Node 脚本（`.mjs`/`.js`/`.cjs`）；全部顶层 `parents` 均须真实存在、无软链、位于片子目录内且为有效静帧图片；每张父图不得位于 `review/` 下、不得在历史 `voided_files` 或 `import_void` 中、不得与待导入目标字节完全相同（禁止原图自引用派生）、必须在 `orders.jsonl` 有合法来路、来路里不能已经包含待导入目标（禁止 A 派生 B 后再从 B 派生回 A，报 `DERIVE_LINEAGE_CYCLE`）、且本身不能是审阅图副本（`checkReviewCopy` 通过）。
 3. **目标映射核验**：`outputs` 中必须存在唯一一条 `target` 与 `--file` 对应（若声明了 `shot` 须与 `--shot` 一致）。
 4. **全新空目录复现**：工具在系统临时目录新建全新空目录，**只复制** `script` 与全部 `parents`（按原相对路径放置，不复制 `review/`、`orders.jsonl` 或任何未声明文件），以空目录作为首个命令行参数和工作目录执行 Node 脚本，不向子进程透传任何真实片子目录环境变量，并启用多层隔离：
    - Node 原生 `--permission` 文件系统边界（仅允许读写该临时空目录，禁止读取空目录外任何文件；不开 worker、原生插件与 WASI）；
    - `--frozen-intrinsics` 冻结内建原型，守卫另把它依赖的全局对象与 `path`/`url` 导出锁成只读，脚本改写 `String`、`RegExp.prototype` 等不能绕过判定；
-   - 进程内沙盒守卫（锁死 `fs`、`child_process`、`process.execve` 与网络调用：禁止 `exec`/`execSync`/`fork`/`execve` 与 `shell: true`，路径参数只收字符串、文件描述符和真正的 `file:` URL，子进程仅白名单放行 `ffmpeg`/`ffprobe`/`magick`/`convert` 且参数须为字符串、禁止变量展开、网络协议、外部滤镜脚本与空目录外路径参数，子进程环境变量重置为最小沙盒集）；
-   - macOS 下额外套用内核级 `sandbox-exec` 策略：默认禁读文件内容，只放行系统运行库、Homebrew 程序目录、临时空目录与守卫自身文件，并禁止访问真实片子目录、说明文件、联网及空目录外写入；子进程继承同一策略；
+   - 进程内沙盒守卫（锁死 `fs`、`child_process`、`process.execve` 与网络调用：禁止 `exec`/`execSync`/`fork`/`execve` 与 `shell: true`，路径参数只收字符串、文件描述符和真正的 `file:` URL，子进程仅白名单放行 `ffmpeg`/`ffprobe`/`magick`/`convert`，只能用命令名调用（不能写路径，防止执行沙盒里自写的同名程序），`ChildProcess.prototype.spawn` 只在这些包装函数内部放行；参数须为字符串，禁止变量展开、网络或外部文件协议（含 `async:`、`cache:` 等前缀与 `movie@名称=` 写法）、外部滤镜脚本，参数按 `:`、`=`、`,` 等拆开后每段路径都须落在空目录内；子进程选项只保留基本类型字段，环境变量重置为最小沙盒集）；
+   - macOS 下额外套用内核级 `sandbox-exec` 策略：默认禁读文件内容，只放行系统运行库、Homebrew 程序目录、临时空目录与守卫自身文件，只准执行 Node 和按 PATH 找到的白名单图像工具本体，禁止查询系统服务（剪贴板、屏幕等）与打开设备，并禁止访问真实片子目录、说明文件、联网及空目录外写入；子进程继承同一策略；
    - Linux 没有内核级策略，不给 `--allow-child-process`，脚本不能启动任何子进程（需要 `ffmpeg` 的派生只能在 macOS 复现）；其他系统直接拒收（`DERIVE_REPRO_FAILED`：缺少可用的派生隔离环境）。
    执行完毕后在 `finally` 中清理临时空目录。
 5. **逐字节一致性比对**：读取空目录产出的 `output` 文件与待导入目标文件，要求为非软链普通文件、长度相同、逐字节相等且 SHA-256 一致。
@@ -92,4 +92,4 @@ node skills/video-studio/scripts/vs.mjs import \
 - `input_shas`：全部父图 SHA-256 数组
 - `derive`：包含 `spec_path`、`spec_sha256`、`script`（`path`、`sha256`）、`parents`（每项 `path`、`sha256`）、`target`、`output`、`reproduction`（`ok: true`、`sandbox_isolated: true`、`byte_exact: true`、`output_sha256`、`verified_at`）。
 
-`vs.mjs audit` 将这类导入认作合法来路，把其全部父图计入来路链（`traceLineage` 返回 `chain`、`input_shas`、`derive`、`derive_inputs`）；若任一父图后续被作废或缺失来路，审计不再承认该派生记录的来路。
+`vs.mjs audit` 将这类导入认作合法来路，把其全部父图计入来路链（`traceLineage` 返回 `chain`、`input_shas`、`derive`、`derive_inputs`）；若任一父图后续被作废或缺失来路，审计不再承认该派生记录的来路。同一指纹已有收图或普通导入来路时，以原来路为准，后来的派生记录不改判；同一指纹有多条派生记录时，取最先能落到有效父图的那条，来路不会成环。

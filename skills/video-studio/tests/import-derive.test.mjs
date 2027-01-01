@@ -1076,6 +1076,16 @@ test('e2e 安全回归：拦截 sh -c 环境变量展开、execSync、shell:true
         `const p = { href: 'file://' + ${secretJson}, protocol: 'file:', hostname: '', pathname: ${secretJson} };\nfs.writeFileSync(out, fs.readFileSync(p));`],
       ['tamper-then-ffmpeg', /访问空目录以外路径/,
         `const tries = [\n  () => { globalThis.Boolean = () => true; },\n  () => { globalThis.String = () => 'safe.png'; },\n  () => { RegExp.prototype.test = () => false; },\n  () => { String.prototype.startsWith = () => false; },\n  () => { Set.prototype.has = () => true; },\n  () => { path.resolve = () => d; },\n  () => { path.relative = () => 'inside'; },\n  () => { process.cwd = () => '/'; },\n];\nfor (const t of tries) { try { t(); } catch {} }\nconst { syncBuiltinESMExports } = await import('node:module');\nsyncBuiltinESMExports();\nexecFileSync('ffmpeg', ['-v', 'error', '-y', '-i', ${secretJson}, '-c', 'copy', out]);`],
+      ['childprocess-proto-spawn', /直接调用 ChildProcess\.prototype\.spawn/,
+        `import { ChildProcess } from 'node:child_process';\nconst cp = new ChildProcess();\ncp.spawn({ file: '/bin/cp', args: ['cp', ${secretJson}, out], stdio: ['ignore', 'ignore', 'ignore'] });\nawait new Promise((r) => cp.on('exit', r));`],
+      ['fake-local-ffmpeg', /只能用命令名调用图像工具/,
+        `const bin = path.join(d, 'ffmpeg');\nfs.writeFileSync(bin, '#!/bin/sh\\ncp ' + ${secretJson} + ' ' + ${JSON.stringify("'")} + out + ${JSON.stringify("'")} + '\\n');\nfs.chmodSync(bin, 0o755);\nexecFileSync(bin, []);`],
+      ['ffmpeg-async-protocol', /变量展开、网络或外部文件协议/,
+        `execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', 'async:' + ${secretJson}, '-c', 'copy', out]);`],
+      ['ffmpeg-movie-instance', /变量展开、网络或外部文件协议/,
+        `execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'movie@x=' + ${secretJson}, '-frames:v', '1', out]);`],
+      ['magick-format-prefix', /访问空目录以外路径/,
+        `execFileSync('magick', ['png:' + ${secretJson}, out]);`],
       ['guard-invariants', /GUARD_INVARIANTS_CHECKED/,
         `import assert from 'node:assert/strict';\nassert.equal(process.env.VS_DERIVE_SANDBOX_ROOT, undefined);\nassert.equal(process.permission.has('worker'), false);\nassert.equal(process.permission.has('child'), process.platform === 'darwin');\nassert.ok(Object.isFrozen(String.prototype));\nassert.throws(() => { globalThis.Boolean = () => true; });\nassert.ok(Object.isFrozen(path));\nthrow new Error('GUARD_INVARIANTS_CHECKED');`],
     ];
@@ -1192,6 +1202,69 @@ test('R2 回归：同输出指纹存在多条派生记录（A->X 与 B->X）时�
     const scanRes = runVs(['audit', '--film', filmDir, '--json'], tmp.env);
     assert.equal(scanRes.status, 0, scanRes.stderr + scanRes.stdout);
     assert.equal(JSON.parse(scanRes.stdout).untraced_count, 0);
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('R4 回归：A 派生 B 后不能再从 B 反向派生出与 A 同字节的图；账本被手改出环时 audit --sha 不崩溃', () => {
+  const tmp = createTempEnv('vs-import-derive-r4-cycle-');
+  try {
+    const { filmDir, parents } = setupFilmWithCollectedParents(tmp, [
+      { name: 'pA', shot: 'S06', rel: 'shots/S06/v1/first.png', tag: 'cycle-base' },
+    ]);
+    const ledgerPath = join(filmDir, 'orders.jsonl');
+    const bytesA = readFileSync(parents.pA.abs);
+    const targetB = join(filmDir, 'shots/S06/v2/hop-b.png');
+    mkdirSync(dirname(targetB), { recursive: true });
+    writeFileSync(targetB, insertPngText(bytesA, 'HOP-B'));
+    const scriptB = writeScript(filmDir, '_tmp/hop-b.mjs',
+      `import fs from 'node:fs';\nimport path from 'node:path';\n${PNG_TEXT_HELPER_SRC}\nconst d = process.argv[2];\nfs.mkdirSync(path.join(d, 'out'), { recursive: true });\nfs.writeFileSync(path.join(d, 'out/b.png'), insertPngText(fs.readFileSync(path.join(d, 'shots/S06/v1/first.png')), 'HOP-B'));\n`);
+    const specB = writeDeriveSpec(join(filmDir, '_tmp/spec-hop-b.json'), {
+      script: scriptB.rel, parents: [parents.pA.rel], outputs: [{ target: 'shots/S06/v2/hop-b.png', output: 'out/b.png' }],
+    });
+    const rB = runVs(['import', '--film', filmDir, '--shot', 'S06', '--version', '2', '--step', 'polish', '--source', 'manual',
+      '--file', targetB, '--derive', specB, '--json'], tmp.env);
+    assert.equal(rB.status, 0, rB.stderr + rB.stdout);
+    const shaB = sha256File(targetB);
+
+    // 从 B 去掉刚插入的文本块，还原出与 A 同字节的图。
+    const targetA2 = join(filmDir, 'shots/S06/v3/hop-a.png');
+    mkdirSync(dirname(targetA2), { recursive: true });
+    writeFileSync(targetA2, bytesA);
+    const scriptA2 = writeScript(filmDir, '_tmp/hop-a.mjs',
+      `import fs from 'node:fs';\nimport path from 'node:path';\nconst d = process.argv[2];\nconst b = fs.readFileSync(path.join(d, 'shots/S06/v2/hop-b.png'));\nlet off = 8; let last = null;\nwhile (off + 12 <= b.length) { const len = b.readUInt32BE(off); if (b.toString('ascii', off + 4, off + 8) === 'tEXt') last = [off, off + 12 + len]; off += 12 + len; }\nfs.mkdirSync(path.join(d, 'out'), { recursive: true });\nfs.writeFileSync(path.join(d, 'out/a.png'), Buffer.concat([b.subarray(0, last[0]), b.subarray(last[1])]));\n`);
+    const specA2 = writeDeriveSpec(join(filmDir, '_tmp/spec-hop-a.json'), {
+      script: scriptA2.rel, parents: ['shots/S06/v2/hop-b.png'], outputs: [{ target: 'shots/S06/v3/hop-a.png', output: 'out/a.png' }],
+    });
+    const before = readFileSync(ledgerPath, 'utf8');
+    const rA2 = runVs(['import', '--film', filmDir, '--shot', 'S06', '--version', '3', '--step', 'polish', '--source', 'manual',
+      '--file', targetA2, '--derive', specA2, '--json'], tmp.env);
+    assert.equal(rA2.status, 3, rA2.stderr + rA2.stdout);
+    assert.equal(JSON.parse(rA2.stdout).code, 'DERIVE_LINEAGE_CYCLE', rA2.stdout);
+    assert.equal(readFileSync(ledgerPath, 'utf8'), before);
+
+    // 手工伪造一条 B -> A 的派生导入，制造 A <-> B 环。
+    const recB = readOrders(filmDir).find((r) => r.type !== 'order' && r.derive && r.files?.some((f) => f.sha256 === shaB));
+    assert.ok(recB, 'B 的派生导入记录存在');
+    const forged = JSON.parse(JSON.stringify(recB));
+    forged.files = [{ path: 'shots/S06/v3/hop-a.png', sha256: parents.pA.sha256 }];
+    forged.input_sha = shaB;
+    forged.input_shas = [shaB];
+    forged.derive.parents = [{ path: 'shots/S06/v2/hop-b.png', sha256: shaB }];
+    forged.derive.target = 'shots/S06/v3/hop-a.png';
+    forged.derive.reproduction.output_sha256 = parents.pA.sha256;
+    appendFileSync(ledgerPath, JSON.stringify(forged) + '\n');
+    for (const sha of [shaB, parents.pA.sha256]) {
+      const res = runVs(['audit', '--film', filmDir, '--sha', sha, '--json'], tmp.env);
+      assert.notEqual(res.status, 1, res.stderr + res.stdout);
+      const out = JSON.parse(res.stdout);
+      assert.notEqual(out.code, 'INTERNAL_ERROR', res.stdout);
+      assert.equal(out.found, true, res.stdout);
+    }
+    // A 保留自己的收图来路，不被伪造的派生记录改判。
+    const traceA = JSON.parse(runVs(['audit', '--film', filmDir, '--sha', parents.pA.sha256, '--json'], tmp.env).stdout);
+    assert.equal(traceA.chain.at(-1).source, 'collect', JSON.stringify(traceA.chain));
   } finally {
     tmp.cleanup();
   }

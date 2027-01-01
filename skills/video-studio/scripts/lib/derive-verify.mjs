@@ -115,6 +115,23 @@ function isStillWebp(buf) {
   return frames === 1 && decodeFrame(buf, 'webp_pipe');
 }
 
+// 沿来路索引收集一张图的全部祖先（含自身）。
+function lineageAncestors(index, sha) {
+  const seen = new Set();
+  const stack = [sha];
+  while (stack.length) {
+    const cur = stack.pop();
+    if (seen.has(cur)) continue;
+    seen.add(cur);
+    const entry = index.get(cur);
+    if (!entry) continue;
+    for (const next of [entry.input_sha, ...(entry.input_shas ?? []), ...(entry.auxiliary_input_shas ?? [])]) {
+      if (typeof next === 'string' && next) stack.push(next);
+    }
+  }
+  return seen;
+}
+
 function assertStaticStillImage(absPath, relPath, label) {
   const ext = extname(relPath).toLowerCase();
   if (!ALLOWED_STILL_EXTS.has(ext)) {
@@ -276,7 +293,27 @@ function seatbeltQuote(str) {
   return `"${String(str).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
-function buildDarwinSeatbeltProfile({ sandboxRoot, realDir, realSpec, netCounter, readAllows }) {
+// 按子进程会用的 PATH 找到白名单图像工具的真实路径，沙盒只准执行 Node 和这些程序。
+function resolveAllowedToolPaths(pathEnv, sandboxRoot) {
+  const found = [];
+  for (const name of ALLOWED_CHILD_BINS) {
+    for (const dir of String(pathEnv || '').split(':')) {
+      if (!isAbsolute(dir)) continue;
+      const candidate = join(dir, name);
+      try {
+        const real = realpathSync(candidate);
+        if (!lstatSync(real).isFile() || isSameOrInsideDir(sandboxRoot, real)) continue;
+        found.push(candidate, real);
+        break;
+      } catch {
+        // 这个目录里没有该工具，继续找下一个。
+      }
+    }
+  }
+  return [...new Set(found)];
+}
+
+function buildDarwinSeatbeltProfile({ sandboxRoot, realDir, realSpec, netCounter, readAllows, execAllows }) {
   // 只开放运行时、动态库和明确传入的文件。路径遍历仍需要读取上级目录的元数据。
   const runtime = ['/System', '/usr/lib', '/usr/share', '/usr/bin', '/opt/homebrew/Cellar', '/opt/homebrew/etc', '/usr/local/etc',
     '/opt/homebrew/opt', '/usr/local/Cellar', '/usr/local/opt', '/usr/local/lib', '/dev'];
@@ -302,6 +339,11 @@ function buildDarwinSeatbeltProfile({ sandboxRoot, realDir, realSpec, netCounter
     '(version 1)',
     '(allow default)',
     '(deny network*)',
+    // 不准查系统服务（剪贴板、屏幕、钥匙串等），不准打开设备，不准执行 Node 与图像工具以外的程序。
+    '(deny mach-lookup)',
+    '(deny iokit-open)',
+    '(deny process-exec*)',
+    `(allow process-exec ${[process.execPath, ...execAllows].map(p => `(literal ${seatbeltQuote(p)})`).join(' ')})`,
     '(deny file-read-data)',
     `(allow file-read-data ${allowReads.join(' ')})`,
     `(deny file-read* ${denyReads.join(' ')})`,
@@ -349,7 +391,8 @@ function runSandboxScript({ ext, sandboxRoot, sandboxScriptAbs, sandboxWork, rea
   let cmd = process.execPath;
   let args = nodeArgs;
   if (process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec')) {
-    const profile = buildDarwinSeatbeltProfile({ sandboxRoot, realDir, realSpec, netCounter, readAllows });
+    const execAllows = resolveAllowedToolPaths(env.PATH, sandboxRoot);
+    const profile = buildDarwinSeatbeltProfile({ sandboxRoot, realDir, realSpec, netCounter, readAllows, execAllows });
     cmd = '/usr/bin/sandbox-exec';
     args = ['-p', profile, process.execPath, ...nodeArgs];
   } else if (process.platform !== 'linux') {
@@ -622,6 +665,13 @@ export function verifyDerivedImport(
         `父图 #${i + 1}（${parentFile.rel}，${parentFile.sha256}）在 orders.jsonl 中没有合法来路`,
       );
     }
+    if (lineageAncestors(baseIndex, parentFile.sha256).has(normTargetSha)) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'DERIVE_LINEAGE_CYCLE',
+        `父图 #${i + 1}（${parentFile.rel}）的来路里已经有待导入目标，不能反向派生成环`,
+      );
+    }
     if (typeof checkParentReviewCopy === 'function') {
       try {
         checkParentReviewCopy(dir, parentFile.rel, parentFile.sha256);
@@ -843,7 +893,7 @@ export function verifyDerivedImport(
 // ============================================================================
 const ALLOWED_CHILD_BINS = new Set(['ffmpeg', 'ffprobe', 'magick', 'convert']);
 const FORBIDDEN_CHILD_ARG_RE =
-  /[\$`]|(?:^|[,;:\s])(?:https?|ftp|ftps|sftp|tcp|udp|rtp|rtsp|rtmp|hls|concat|subfile|pipe|crypto|data|fd):|(?:^|[,;\s])(?:a?movie|sendcmd|asendcmd|zmq|azmq|lut3d|haldclut|subtitles|ass)\s*=|(?:^|[\s])@/i;
+  /[\$`]|(?:^|[,;:=\s])(?:https?|ftp|ftps|sftp|tcp|udp|rtp|rtsp|rtmp|hls|concat|subfile|pipe|crypto|data|fd|async|cache|tee|unix|tls|srt|srtp|rist|gopher|icecast|mmsh|mmst|ipfs|ipns|md5):|(?:^|[,;\[\]\s])(?:a?movie|sendcmd|asendcmd|zmq|azmq|lut3d|haldclut|subtitles|ass)(?:@[^=\s]*)?\s*=|(?:^|[\s])@/i;
 const FORBIDDEN_CHILD_FLAGS = new Set([
   '-filter_script',
   '-filter_script:v',
@@ -959,8 +1009,12 @@ function installSandboxGuard() {
         { code: 'ERR_DERIVE_SANDBOX' },
       );
     }
-    if ((file.includes('/') || file.includes('\\')) && !/^\/(usr|bin|sbin|opt)\//.test(file)) {
-      assertAllowedPath(file, `${op}(bin)`);
+    // 只收裸命令名，由 PATH 找系统里的工具；写路径可能指向沙盒里自己写的假 ffmpeg。
+    if (file.includes('/') || file.includes('\\')) {
+      throw Object.assign(
+        new Error(`DERIVE_SANDBOX_FORBIDDEN: ${op} 只能用命令名调用图像工具，不能写路径（${file}）`),
+        { code: 'ERR_DERIVE_SANDBOX' },
+      );
     }
   }
 
@@ -1001,6 +1055,17 @@ function installSandboxGuard() {
       if (looksLikePath && stripped !== '/dev/null' && stripped !== '-') {
         const candidate = resolve(cwd, stripped);
         assertAllowedPath(candidate, op);
+      }
+      // 协议前缀（async:、png: 等）和滤镜参数里也可能夹着路径，拆开逐段检查。
+      for (const token of arg.split(/[:=,;@'"`\s[\]|<>()]+/)) {
+        if (!token || token === '-' || token === '/dev/null') continue;
+        if (token.startsWith('~')) {
+          throw Object.assign(
+            new Error(`DERIVE_SANDBOX_FORBIDDEN: 派生沙盒禁止通过 ${op} 访问空目录以外路径（${token}）`),
+            { code: 'ERR_DERIVE_SANDBOX' },
+          );
+        }
+        if (token.includes('/') || token === '..') assertAllowedPath(resolve(cwd, token), op);
       }
     }
   }
@@ -1061,6 +1126,49 @@ function installSandboxGuard() {
   wrapFsTarget(fs, 'fs');
   if (fs.promises) wrapFsTarget(fs.promises, 'fs.promises');
 
+  // 只抄基本类型的子进程选项，stdio 只收字符串或基本类型数组，input 只收字符串或字节。
+  // 选项对象上的 getter 只在这里求值一次，之后传给原函数的都是普通值。
+  function pickSafeChildOptions(opts) {
+    const out = {};
+    if (!opts || typeof opts !== 'object') return out;
+    for (const key of ['encoding', 'timeout', 'maxBuffer', 'killSignal', 'windowsHide', 'argv0']) {
+      const value = opts[key];
+      if (value !== undefined && (typeof value !== 'object' || value === null) && typeof value !== 'function') out[key] = value;
+    }
+    const stdio = opts.stdio;
+    if (typeof stdio === 'string') out.stdio = stdio;
+    else if (isArray(stdio)) {
+      const copy = [];
+      for (let i = 0; i < stdio.length; i += 1) {
+        const value = stdio[i];
+        if (value !== null && value !== undefined && typeof value !== 'string' && typeof value !== 'number') {
+          throw Object.assign(new Error('DERIVE_SANDBOX_FORBIDDEN: stdio 只能是字符串或文件描述符'), { code: 'ERR_DERIVE_SANDBOX' });
+        }
+        copy[i] = value;
+      }
+      out.stdio = copy;
+    }
+    const input = opts.input;
+    if (typeof input === 'string') out.input = input;
+    else if (input instanceof Uint8Array) out.input = Uint8Array.prototype.slice.call(input);
+    return out;
+  }
+
+  // 脚本可以直接 new ChildProcess().spawn() 绕开上面的包装。原型上的 spawn 只在包装函数调用期间放行。
+  let spawnDepth = 0;
+  const ChildProcessProto = childProcess.ChildProcess.prototype;
+  const origProtoSpawn = ChildProcessProto.spawn;
+  lockMethod(ChildProcessProto, 'spawn', function guardedProtoSpawn(...args) {
+    if (spawnDepth <= 0) {
+      throw Object.assign(
+        new Error('DERIVE_SANDBOX_FORBIDDEN: 派生沙盒禁止直接调用 ChildProcess.prototype.spawn'),
+        { code: 'ERR_DERIVE_SANDBOX' },
+      );
+    }
+    return reflectApply(origProtoSpawn, this, args);
+  });
+  lockMethod(childProcess, 'ChildProcess', childProcess.ChildProcess);
+
   for (const m of ['execFile', 'execFileSync', 'spawn', 'spawnSync']) {
     if (typeof childProcess[m] !== 'function') continue;
     const orig = childProcess[m];
@@ -1086,16 +1194,14 @@ function installSandboxGuard() {
       assertAllowedPath(cwd, `child_process.${m}(cwd)`);
       assertAllowedChildBin(file, `child_process.${m}`);
       assertAllowedChildArgs(actualArgs, cwd, `child_process.${m}`);
-      const safeOpts = {
-        ...(actualOpts && typeof actualOpts === 'object' ? actualOpts : {}),
-        shell: false,
-        cwd,
-        env: { ...cleanChildEnv },
-      };
-      if (hasArgsArray) {
-        return orig.call(this, file, actualArgs, safeOpts, ...rest);
+      const safeOpts = { ...pickSafeChildOptions(actualOpts), shell: false, cwd, env: { ...cleanChildEnv } };
+      const callback = (hasArgsArray ? [options, ...rest] : [args, options, ...rest]).filter((v) => typeof v === 'function').slice(0, 1);
+      spawnDepth += 1;
+      try {
+        return orig.call(this, file, actualArgs, safeOpts, ...callback);
+      } finally {
+        spawnDepth -= 1;
       }
-      return orig.call(this, file, [], safeOpts, ...rest);
     });
   }
 
