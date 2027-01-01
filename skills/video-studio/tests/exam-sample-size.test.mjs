@@ -526,3 +526,229 @@ test('预审 P2-2 与 P2-3：Qwen 区间与原因只取 by_model 不混 by_route
   });
   assert.equal(resBad.status, 'untrusted');
 });
+
+test('预审 R2 回归：Qwen 无成绩不借用 Helium、成对卷含无效分集保持 untrusted、未知模型不污染整卷区间', (t) => {
+  // 1) 旧片只考了 Helium 3/3，席位改派 Qwen 且无 by_model[QWEN] → Qwen 报 untrusted，recall_ci 为 null，文字不借用 Helium 29.2%
+  const e1 = setupLikenessEnv(t, { defectCount: 3, normalCount: 2 });
+  const gH = packAndGrade(e1, { route: 'video-qc', model: MODEL_QC });
+  assert.equal(gH.res.status, 0);
+  assert.equal(gH.out.status, STATUS_INSUFFICIENT_SAMPLE);
+
+  const evNoQwen = evaluateSuiteRouteTrust(e1.libDir, SUITE, {
+    requiredRoutes: ['video-qc'],
+    qwenSeats: new Map([['video-qc', 's-qwen']]),
+    modern: false,
+  });
+  assert.equal(evNoQwen.ok, false);
+  assert.equal(evNoQwen.routes[0].status, 'untrusted');
+  assert.equal(evNoQwen.routes[0].code, 'EXAM_UNTRUSTED');
+  assert.equal(evNoQwen.routes[0].recall_ci, null);
+  assert.doesNotMatch(String(evNoQwen.routes[0].reason || ''), /29\.2%/);
+
+  const trust1 = readJson(join(e1.libDir, 'data', 'trust.json'));
+  const manifest1 = readJson(e1.manifestPath);
+  const resNoQwen = resolveTrustForCheck(trust1, SUITE, {
+    route: 'video-qc',
+    modelReadback: 'qwen4-35b-a3b',
+    modern: false,
+    withQwen: true,
+    manifestSuite: manifest1.suites[SUITE],
+  });
+  assert.equal(resNoQwen.status, 'untrusted');
+  assert.doesNotMatch(String(resNoQwen.reason || ''), /29\.2%/);
+
+  // 2) pair_version=1 共 4 道走样题：先交 calibration 无效卷（items 为字符串），再交 holdout 有效全对卷 → 落盘与读回均保持 untrusted 且 recall_ci 为 null
+  const e2 = setupLikenessEnv(t, { defectCount: 1, normalCount: 1 });
+  const m2 = readJson(e2.manifestPath);
+  const splitItems = [];
+  let r2Seed = 600;
+  for (const [split, base] of [['calibration', 1], ['holdout', 3]]) {
+    for (let p = 0; p < 2; p += 1) {
+      const pair = `P${String(base + p).padStart(2, '0')}`;
+      for (const [suffix, hasDefect] of [['D', true], ['N', false]]) {
+        const id = `${pair}-${suffix}`;
+        const rel = `assets/exam/${SUITE}/${id}.png`;
+        const abs = join(e2.libDir, rel);
+        mkdirSync(join(abs, '..'), { recursive: true });
+        writePng(abs, syntheticScene(r2Seed++, { width: 64, height: 64 }));
+        splitItems.push({
+          id,
+          file: rel,
+          sha256: sha256File(abs),
+          pair,
+          split,
+          answer: { has_defect: hasDefect, defect: 'character_drift' },
+          source: { type: 'synthetic', character: 'hero' },
+        });
+      }
+    }
+  }
+  m2.suites[SUITE] = {
+    kind: 'vision',
+    defect: 'character_drift',
+    pair_version: 1,
+    required_routes: ['video-qc', 'video-qc-b'],
+    items: splitItems,
+  };
+  writeJson(e2.manifestPath, m2);
+
+  const calPackRes = runVs(['exam', 'pack', '--suite', SUITE, '--split', 'calibration', '--role', 'qc', '--film', e2.filmDir, '--json'], e2.env);
+  assert.equal(calPackRes.status, 0, calPackRes.stderr || calPackRes.stdout);
+  const calPack = JSON.parse(calPackRes.stdout);
+  const calSheet = join(e2.root, 'cal-invalid.json');
+  writeJson(calSheet, { schema: 1, pack_id: calPack.pack_id, items: 'not-an-array' });
+  const calGrade = runVs(
+    ['exam', 'grade', '--suite', SUITE, '--vision', calSheet, '--verifier-model', MODEL_QC, '--route', 'video-qc', '--json'],
+    e2.env,
+  );
+  assert.equal(calGrade.status, 2, calGrade.stderr || calGrade.stdout);
+
+  const holdPackRes = runVs(['exam', 'pack', '--suite', SUITE, '--split', 'holdout', '--role', 'qc', '--film', e2.filmDir, '--json'], e2.env);
+  assert.equal(holdPackRes.status, 0, holdPackRes.stderr || holdPackRes.stdout);
+  const holdPack = JSON.parse(holdPackRes.stdout);
+  const holdKey = examKey(e2.libDir, SUITE, holdPack.pack_id);
+  const holdSheet = join(e2.root, 'hold-valid.json');
+  writeJson(holdSheet, {
+    schema: 1,
+    pack_id: holdKey.pack_id,
+    items: holdKey.items.map((k) => ({
+      id: k.id,
+      code: k.code,
+      hands: [],
+      defects: k.has_defect ? [{ type: 'character_drift', note: 'drift' }] : [],
+      pass: !k.has_defect,
+    })),
+  });
+  const holdGrade = runVs(
+    ['exam', 'grade', '--suite', SUITE, '--vision', holdSheet, '--verifier-model', MODEL_QC, '--route', 'video-qc', '--json'],
+    e2.env,
+  );
+  assert.equal(holdGrade.status, 0, holdGrade.stderr || holdGrade.stdout);
+  const holdOut = JSON.parse(holdGrade.stdout);
+  assert.equal(holdOut.suite_status, 'untrusted');
+
+  const trust2 = readJson(join(e2.libDir, 'data', 'trust.json'));
+  assert.equal(trust2.suites[SUITE].by_route['video-qc'].valid, false);
+  assert.equal(trust2.suites[SUITE].by_route['video-qc'].status, 'untrusted');
+  assert.equal(trust2.suites[SUITE].by_route['video-qc'].recall_ci, null);
+
+  const st2 = examStatus({ suite: SUITE, env: e2.env });
+  assert.equal(st2.status, 'untrusted');
+  assert.equal(st2.recall_ci, null);
+  assert.equal(st2.by_route['video-qc'].status, 'untrusted');
+  assert.equal(st2.by_route['video-qc'].recall_ci, null);
+
+  const ev2 = evaluateSuiteRouteTrust(e2.libDir, SUITE, { requiredRoutes: ['video-qc'], modern: false });
+  assert.equal(ev2.ok, false);
+  assert.equal(ev2.routes[0].status, 'untrusted');
+  assert.equal(ev2.routes[0].recall_ci, null);
+
+  // 3) 不带 --role 出卷：一路已知 Helium 3/3，另一路 --verifier-model unknown 1/3 → unknown 路由 recall_ci 为 null，整卷仍用 Helium 的 29.2%–100.0%
+  const e3 = setupLikenessEnv(t, { defectCount: 3, normalCount: 2 });
+  const p3a = JSON.parse(runVs(['exam', 'pack', '--suite', SUITE, '--film', e3.filmDir, '--json'], e3.env).stdout);
+  const k3a = examKey(e3.libDir, SUITE, p3a.pack_id);
+  const s3a = join(e3.root, 'helium-3of3.json');
+  writeJson(s3a, {
+    schema: 1,
+    pack_id: k3a.pack_id,
+    items: k3a.items.map((k) => ({
+      id: k.id,
+      code: k.code,
+      hands: [],
+      defects: k.has_defect ? [{ type: 'character_drift', note: 'drift' }] : [],
+      pass: !k.has_defect,
+    })),
+  });
+  const g3a = runVs(['exam', 'grade', '--suite', SUITE, '--vision', s3a, '--verifier-model', MODEL_QC, '--route', 'video-qc', '--json'], e3.env);
+  assert.equal(g3a.status, 0);
+
+  const p3b = JSON.parse(runVs(['exam', 'pack', '--suite', SUITE, '--film', e3.filmDir, '--json'], e3.env).stdout);
+  const k3b = examKey(e3.libDir, SUITE, p3b.pack_id);
+  const s3b = join(e3.root, 'unknown-1of3.json');
+  writeJson(s3b, {
+    schema: 1,
+    pack_id: k3b.pack_id,
+    items: k3b.items.map((k) => {
+      const said = k.has_defect && k.exam_item === 'D01';
+      return {
+        id: k.id,
+        code: k.code,
+        hands: [],
+        defects: said ? [{ type: 'character_drift', note: 'drift' }] : [],
+        pass: !said,
+      };
+    }),
+  });
+  const g3b = runVs(['exam', 'grade', '--suite', SUITE, '--vision', s3b, '--verifier-model', 'unknown', '--route', 'video-qc-b', '--json'], e3.env);
+  assert.equal(g3b.status, 0, g3b.stderr || g3b.stdout);
+  const g3bOut = JSON.parse(g3b.stdout);
+  assert.equal(g3bOut.status, 'untrusted');
+  assert.equal(g3bOut.recall_ci, null);
+
+  const st3 = examStatus({ suite: SUITE, env: e3.env });
+  assert.equal(st3.by_route['video-qc-b'].status, 'untrusted');
+  assert.equal(st3.by_route['video-qc-b'].recall_ci, null);
+  assert.equal(st3.status, STATUS_INSUFFICIENT_SAMPLE);
+  assert.ok(Math.abs(st3.recall_ci.lower - 0.2924) < 0.001, `整卷下界应保持 Helium 的 0.2924，实际 ${st3.recall_ci?.lower}`);
+  assert.equal(st3.recall_ci.upper, 1);
+  assert.match(st3.reason, /29\.2%–100\.0%/);
+});
+
+for (const invalidAt of [1, 0, -1]) {
+  test(`仅 Qwen 连交两包，按当前题库全部成绩汇总（无效包索引 ${invalidAt}）`, (t) => {
+    const e = setupLikenessEnv(t, { defectCount: 3, normalCount: 2 });
+    const model = 'qwen4-35b-a3b';
+    const expected = invalidAt < 0 ? STATUS_INSUFFICIENT_SAMPLE : 'untrusted';
+    for (let i = 0; i < 2; i++) {
+      const g = packAndGrade(e, {
+        route: 'video-qc', model,
+        mutateSheet: i === invalidAt ? sheet => { sheet.items = 'bad'; } : undefined,
+      });
+      assert.equal(g.res.status, i === invalidAt ? 2 : 0);
+      if (i === 1) assert.equal(g.out.suite_status, expected);
+    }
+    const path = join(e.libDir, 'data', 'trust.json');
+    const trust = readJson(path);
+    const entry = trust.suites[SUITE];
+    assert.equal(Object.keys(entry.by_model[model].packs).length, 2);
+    assert.equal(entry.status, expected);
+    const ci = invalidAt < 0 ? entry.by_model[model].recall_ci : null;
+    if (invalidAt < 0) assert.equal(ci.total, 3);
+    assert.deepEqual(entry.recall_ci, ci);
+    // 模拟旧版缓存保留首包结论，读回仍应按全部包重算。
+    entry.status = invalidAt === 0 ? 'untrusted' : STATUS_INSUFFICIENT_SAMPLE;
+    delete entry.recall_ci;
+    writeJson(path, trust);
+    const st = examStatus({ suite: SUITE, env: e.env });
+    assert.equal(st.status, expected);
+    assert.deepEqual(st.recall_ci, ci);
+    const ev = evaluateSuiteRouteTrust(e.libDir, SUITE, {
+      requiredRoutes: ['video-qc'], qwenSeats: new Map([['video-qc', 's-qwen']]),
+    });
+    assert.equal(ev.suite_status, expected);
+    assert.deepEqual(ev.recall_ci, ci);
+    assert.equal(ev.ok, false);
+  });
+}
+
+test('Qwen 无效包不覆盖原双路汇总，交卷也不能解除待重考', (t) => {
+  const e = setupLikenessEnv(t, { defectCount: 3, normalCount: 2 });
+  const path = join(e.libDir, 'data', 'trust.json');
+  const qwen = { route: 'video-qc', model: 'qwen4-35b-a3b' };
+  assert.equal(packAndGrade(e, qwen).res.status, 0);
+  const trust = readJson(path);
+  trust.suites[SUITE].status = 'pending_retest';
+  writeJson(path, trust);
+  assert.equal(packAndGrade(e, qwen).res.status, 0);
+  assert.equal(examStatus({ suite: SUITE, env: e.env }).status, 'pending_retest');
+  assert.equal(packAndGrade(e, { route: 'video-qc', model: MODEL_QC }).res.status, 0);
+  assert.equal(packAndGrade(e, { route: 'video-qc-b', model: MODEL_QC_B, flip: ['D01'] }).res.status, 0);
+  const before = examStatus({ suite: SUITE, env: e.env });
+  assert.equal(before.status, STATUS_INSUFFICIENT_SAMPLE);
+  assert.equal(before.recall_ci.tp, 2);
+  assert.equal(packAndGrade(e, { ...qwen, mutateSheet: s => { s.items = 'bad'; } }).res.status, 2);
+  const after = examStatus({ suite: SUITE, env: e.env });
+  assert.equal(after.status, before.status);
+  assert.deepEqual(after.recall_ci, before.recall_ci);
+  assert.deepEqual(after.by_route, before.by_route);
+});
