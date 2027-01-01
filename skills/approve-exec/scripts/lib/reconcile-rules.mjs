@@ -363,7 +363,7 @@ export function toPrAt(pr, at, { atCapture = false } = {}) {
   const labelEvents = events.filter((e) => (e.event === 'labeled' || e.event === 'unlabeled') && e.label === mergeReadyLabel);
   const lastLabel = labelEvents.at(-1);
   const isNewMivo = String(pr.repo ?? '').toLowerCase() === MIVO_NEW_REPO;
-  const head = (isNewMivo && atCapture ? pr.head_sha : commits.at(-1)?.sha) ?? pr.head_sha ?? null;
+  const head = (atCapture ? pr.head_sha : commits.at(-1)?.sha) ?? pr.head_sha ?? null;
   const approval = pr.merge_ready;
   let labelAt = lastLabel?.event === 'labeled' ? lastLabel.at : null;
   if (isNewMivo) {
@@ -375,7 +375,9 @@ export function toPrAt(pr, at, { atCapture = false } = {}) {
     ...(pr.repo ? { repo: pr.repo } : {}),
     number: pr.number,
     base: pr.base ?? null,
-    draft: merged ? false : draft,
+    draft: merged ? false : atCapture ? pr.draft === true : draft,
+    ...(pr.merge_sha ? {merge_sha:pr.merge_sha} : {}),
+    ...(pr.draft_green !== undefined ? {draft_green:pr.draft_green} : {}),
     merged,
     merged_at: merged ? pr.merged_at : null,
     closed_unmerged: !merged && Boolean(pr.closed_at) && ms(pr.closed_at) <= ms(at),
@@ -442,6 +444,8 @@ export function toFacts(data, at, { charter, childOptions } = {}) {
       ref: child.ref,
       closed,
       closed_at: closed ? child.closed_at : null,
+      ...(child.pr_problem ? {pr_problem:child.pr_problem} : {}),
+      ...(child.terminated ? {terminated:true} : {}),
       ...(child.state_reason !== undefined ? { state_reason: child.state_reason } : {}),
       events,
       pr,
@@ -515,7 +519,7 @@ export function selectStage(child, root = null, charter = null) {
   if (child.closed) return { ...base, stage: 'closed', since: child.closed_at };
   if (pr?.merged) return { ...base, stage: 'merged', since: pr.merged_at };
   if (pr && !pr.draft) {
-    const repo = child.ref.split('#')[0];
+    const repo = child.pr?.repo ?? child.ref.split('#')[0];
     const route = mergeRoute(repo);
     const isSubIssue = Boolean(root && root.toLowerCase() !== child.ref.toLowerCase());
     const direct = charter?.mode === 'direct' && !isSubIssue;
@@ -532,7 +536,7 @@ export function selectStage(child, root = null, charter = null) {
     if (pr.label_at) return { ...base, stage: 'merge_ready', since: pr.label_at };
     return { ...base, stage: 'in_review', since: latest(pr.ready_at, verdict?.at) ?? pr.commits[0]?.at ?? null };
   }
-  if (pass && pr) return { ...base, stage: 'accepted_draft', since: pass.at };
+  if (pass && pr && (pass.legacy || (pass.head === pr.head && pass.pr === pr.number)) && !pr.conflict_since) return { ...base, stage: 'accepted_draft', since: pass.at };
   const asked = of('ready_for_verdict').at(-1);
   if (asked && (!verdict || ms(asked.at) > ms(verdict.at))) return { ...base, stage: 'awaiting_verdict', since: asked.at };
   if (verdict) return { ...base, stage: 'revising', since: verdict.at };
@@ -657,7 +661,7 @@ export function reconcile(facts) {
   for (const child of facts.children ?? []) {
     const s = selectStage(child, facts.root, charter);
     const direct = charter?.mode === 'direct' && facts.root?.toLowerCase() === child.ref?.toLowerCase();
-    const repo = child.ref.split('#')[0];
+    const repo = child.pr?.repo ?? child.ref.split('#')[0];
     const pr = child.pr?.closed_unmerged ? null : (child.pr ?? null);
     const upstreamPr = !pr && child.upstream_pr && !child.upstream_pr.draft && !child.upstream_pr.merged ? child.upstream_pr : null;
     const trackedPr = pr ?? upstreamPr;
@@ -680,6 +684,7 @@ export function reconcile(facts) {
     const waited = stageSince ? minutesBetween(stageSince, at) : null;
     children.push({
       ref: child.ref, stage: s.stage, waiting_on: (s.stage === 'not_started' && child.ui_confirm) ? null : (rule?.waiting_on ?? null), since: stageSince,
+      ...(!child.closed && (child.pr_problem || child.recovery?.state === 'unknown') ? {recovery_unknown:true} : {}),
       waited_min: waited, pr: pr?.number ?? null, session: s.session,
       ...(s.device ? { device: s.device } : {}),
       ...(s.device_alias ? { device_alias: s.device_alias } : {}),
@@ -689,6 +694,12 @@ export function reconcile(facts) {
       ...(unresolvedThreads !== null ? { unresolved_review_threads: unresolvedThreads } : {}),
     });
     if (facts.root_closed || videoWaiting(child)) continue;
+    if (child.terminated) continue;
+    if (!child.closed && child.pr_problem) {
+      add(child.ref, s.session ? 'wake_owner' : 'wake_lead', s.session ? 'owner' : 'lead',
+        'verify-pr:' + child.pr_problem, 'PR 待核：' + child.pr_problem + '，查原反链，勿重复派发');
+      continue;
+    }
     const requests = (child.events ?? []).filter((event) => event.type === 'ask_lead');
     const answered = new Set(requests.filter((event) => event.resolves).map((event) => event.resolves));
     if (s.stage !== 'closed' && s.stage !== 'merged') {
@@ -753,6 +764,25 @@ export function reconcile(facts) {
         '可以预开工，复查 batch.mjs status 后用 brief --early 派发草稿任务');
       continue;
     }
+    if (s.pass && pr?.draft && child.deps?.ready === false) continue;
+    if (child.recovery && pr && !child.closed && !pr.merged && !waitingForReview && !watchDraft) {
+      const wait = child.events.findLast(e => e.type === 'waiting');
+      const recovery = child.recovery;
+      const key = 'recovery:' + wait.id + ':' + pr.head;
+      const advanced = recovery.state === 'resolved' && (ms(pr.last_check_completed_at) > ms(recovery.at) ||
+        child.events.some(e => ['prereview','ready_for_verdict','ready','self_check'].includes(e.type) &&
+          e.head === pr.head && e.pr === pr.number && ms(e.at) > ms(recovery.at)));
+      if (!advanced) {
+        if (recovery.state === 'unknown' || (recovery.state === 'waiting' && ms(at) >= ms(wait.until))) {
+          add(child.ref, 'wake_lead', direct ? 'build' : 'lead', 'verify:' + key,
+            '外部等待证据不足或已到期，核对修复提交和原失败检查：' + wait.evidence, {blocker:'tech'});
+        } else if (recovery.state === 'resolved' && !pr.pending_checks && ms(at) >= ms(recovery.at)) {
+          add(child.ref, 'wake_owner', 'owner', key, '上游修复已核实，核对原 PR #' + pr.number +
+            ' 的同步与复验进度，未开始才同步主干、重跑原失败检查并重新送验。');
+        }
+        continue;
+      }
+    }
     if (!rule || !stageSince) continue;
 
     const wait = child.events?.findLast(e => e.type === 'waiting');
@@ -776,7 +806,19 @@ export function reconcile(facts) {
     // 合并伙伴路线（route === 'partner'）在审查中不每推一次就复核，等进入 merge_ready 再复核最终要合入的版本（#319）。
     const isSubIssue = Boolean(facts.root && facts.root.toLowerCase() !== child.ref.toLowerCase());
     const stale = Boolean(s.pass && !s.pass.legacy && s.pass.head && pr && !pr.merged && pr.head && pr.head !== s.pass.head);
-    if (stale && !waitingForReview && !watchDraft && !direct && !(route === 'self' && s.stage === 'merge_ready') && !(route === 'partner' && s.stage === 'in_review')) add(child.ref, 'recheck', 'lead', s.pass.at, `判通过时的版本是 ${s.pass.head.slice(0, 7)}，PR #${pr.number} 现在是 ${pr.head.slice(0, 7)}：对新增改动跑一次 check-pr.mjs --stage recheck`);
+    if (pr?.draft && s.pass && !s.pass.legacy && !waitingForReview && !watchDraft && !pr.conflict_since) {
+      if (pr.pending_checks) continue;
+      if (pr.failed_checks || pr.draft_green === false) {
+        add(child.ref, 'wake_owner', 'owner', 'verify-ci:' + pr.head, '核对当前提交的检查和可合并状态，保持草稿');
+        continue;
+      }
+      if (stale || s.pass.pr !== pr.number || !s.pass.head || !pr.head) {
+        add(child.ref, direct ? 'wake_owner' : 'recheck', direct ? 'owner' : 'lead', 'version:' + pr.number + ':' + pr.head,
+          '草稿版本或关联变更，按当前提交核对基线、冲突与补丁，重新验收');
+        continue;
+      }
+    }
+    if (stale && !pr.draft && !waitingForReview && !watchDraft && !direct && !(route === 'self' && s.stage === 'merge_ready') && !(route === 'partner' && s.stage === 'in_review')) add(child.ref, 'recheck', 'lead', s.pass.at, `判通过时的版本是 ${s.pass.head.slice(0, 7)}，PR #${pr.number} 现在是 ${pr.head.slice(0, 7)}：对新增改动跑一次 check-pr.mjs --stage recheck`);
 
     const lastCommit = pr?.commits.at(-1)?.at ?? null;
     if (developing || s.stage === 'in_review' || s.stage === 'accepted_draft' || s.stage === 'merge_ready') {
@@ -843,7 +885,9 @@ export function reconcile(facts) {
       deadline(child.ref, direct ? 'wake_owner' : 'wake_lead', direct ? 'owner' : 'lead', s.since, direct ? `自检记录已等 ${waited} 分钟（期限 ${rule.minutes}）：执行会话继续完成审查与 e2e` : `待验收已等 ${waited} 分钟（期限 ${rule.minutes}）`);
     } else if (s.stage === 'accepted_draft' && waited > rule.minutes) {
       const held = charter?.conflict?.same_file !== 'parallel' && String(s.pass?.note ?? '').startsWith(HOLD_PREFIX);
-      if (!held) deadline(child.ref, 'wake_owner', 'owner', s.since, `判通过已 ${waited} 分钟，PR #${pr?.number ?? '?'} 还是 Draft（期限 ${rule.minutes}）`);
+      if (!held && (s.pass.legacy || pr.draft_green !== true)) {
+        deadline(child.ref, 'wake_owner', 'owner', 'verify:' + pr.head, '历史记录或检查不完整，先核对当前版本并重新送验，保持草稿');
+      } else if (!held && !pr.conflict_since) deadline(child.ref, 'wake_owner', 'owner', s.since, `判通过已 ${waited} 分钟，PR #${pr?.number ?? '?'} 还是 Draft（期限 ${rule.minutes}）`);
     } else if (s.stage === 'in_review') {
       const active = latest(s.since, lastCommit, pr.reviews.at(-1)?.at);
       const idle = minutesBetween(active, at);

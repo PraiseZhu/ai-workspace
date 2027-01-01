@@ -163,3 +163,7 @@ node scripts/charter.mjs read  --root <总 issue>
 - 受信读取器以 ref 一次回读 `{owner, original, current}`。owner 来自独立的本人身份绑定。original 必须包含 ref、root、author、at、origin（本人输入通道 human-input）、kind、text 和 grant。grant 包含 root、operator、taskVersion、from、until、entries。entries 是授权时冻结的操作五项清单。按原字段顺序紧凑序列化为 JSON 后，本契约只识别完整明确指令“批准执行例外 ”加该 JSON，或本人回答对应确认卡。确认卡必须同时回读原问题、固定选项、题号、任务、出题时间、本人选项序号和答复全文，字段见 `tests/authorization.test.mjs`。不能把自然语言转写成指令，无法无损核验的历史原件留待核实。
 - current 由宿主从当前执行上下文独立取得 root、operator、taskVersion、requestedAt 和 decisions。逐对象最新决定含操作五项、原件 ref 和 state。仅 active 可用，同一对象冲突、替代、撤回或缺失均不放行。有效窗口左闭右开，实际生效取本人答复与约定起点中较晚的时间。核对撤销时忽略仓名和 PR 引用的大小写，文件和分支保持大小写敏感。改 CI 支持仓内精确相对路径，拒绝空段和点路径段。每次操作前重新读取。合法原件仍在原边界内即可复用。原文、引用及身份信息只在受信进程内使用，不入仓。
 - `charter.mjs` 的 `verifyCharterAuthorization(charter, request, readOriginal)` 额外要求授权单与既有安全条件匹配。旧接口拒绝自填管理员合并和改 CI。按分阶段决定，local-gate 和 no-ci 旧消费方暂时仅有流程约束，待 #725 迁移。笔记、复盘建议和采纳状态均为代理资料。本次仅验证隔离契约，未提供线上读取器，同一进程中能任意替换读取器的代码不在隔离边界内。
+
+### 跨仓等待与回退
+
+对账按任务声明与反链定位实际 PR。外部等待沿用原五分钟轮次，登记方式见[操作说明](references/operations.md#登记可复核的外部等待)。恢复按等待记录和提交去重。排队、忙碌、收到消息或重复报卡住都不能证明进展。核对新提交、对应检查变化或重新送验，无进展在首次到期后 20、40 分钟分别交修复员、上级核实。旧等待继续按原期限处理。回退时撤销本次变更，保留原事件和去重缓存，复核未完成的外部等待与投递回执后再续办。

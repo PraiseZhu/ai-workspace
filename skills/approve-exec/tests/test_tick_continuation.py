@@ -86,6 +86,18 @@ class TickTest(unittest.TestCase):
         path = self.dir / "due-log.jsonl"
         return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
 
+    def test_recovery_receipts_are_not_progress(self):
+        for kind, state in [("queued", "queued"), ("already-active", "busy"), ("resumed", "received"), ("?", "unknown")]:
+            action = due("acme/app#11", "wake_owner", "owner", "recovery:wait:" + kind)
+            client = FakeClient()
+            with patch.object(client, "call", return_value={"target_session_id":"s11","wake_kind":kind}) as call:
+                for minute in (0, 5, 10):
+                    self.run_once([action], "ring", client, NOW + minute * 60)
+                self.assertEqual(call.call_count, 1)
+                self.assertEqual(self.log_rows()[-1]["delivery"], state)
+                self.run_once([], "ring", client, NOW + 40 * 60)
+                self.assertEqual(call.call_count, 1)
+
     def test_852_build_and_lead(self):
         actions = []
         for index, (kind, label) in enumerate([("need-user", "要用户点名"), ("tech", "技术卡住"), (None, "未注明")]):

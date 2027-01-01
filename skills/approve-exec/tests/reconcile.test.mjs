@@ -28,7 +28,7 @@ const CHARTER = toCharter({
 });
 
 const ev = (type, at, extra = {}) => ({ type, ref: ref(11), at, pr: 5, head: H1, ...extra });
-const pr = (over = {}) => ({ number: 5, base: 'main', draft: true, merged: false, merged_at: null, head: H1, ready_at: null, label_at: null, first_label_at: null, commits: [{ sha: H1, at: T('01:00') }], reviews: [], pending_checks: false, ...over });
+const pr = (over = {}) => ({ draft_green:true, number: 5, base: 'main', draft: true, merged: false, merged_at: null, head: H1, ready_at: null, label_at: null, first_label_at: null, commits: [{ sha: H1, at: T('01:00') }], reviews: [], pending_checks: false, ...over });
 const child = (over = {}) => ({ ref: ref(11), closed: false, closed_at: null, events: [], pr: null, ...over });
 const facts = (children, over = {}) => ({ root: ref(10), at: T('12:00'), charter: null, children, notes: [], ...over });
 const stageOf = (c) => selectStage(c).stage;
@@ -2807,7 +2807,7 @@ test('#319 SC2：合并伙伴路线进入 merge_ready 且 stale 立即 recheck �
       }),
     });
     const draftOut = reconcile(facts([draftStale], { root: rootRef, at: T('02:16'), charter: CHARTER }));
-    assert.equal(draftOut.children[0].stage, 'accepted_draft', repo);
+    assert.equal(draftOut.children[0].stage, 'revising', repo);
     assert.deepEqual(draftOut.due.map(({ action, target }) => [action, target]), [['recheck', 'lead']], repo);
   }
 });
@@ -4594,12 +4594,13 @@ test('#1066 SC1：分页读 makecindy/cindy 非草稿在途 PR 的未解决讨�
           },
         }];
       }
+      if (path.startsWith('repos/makecindy/cindy/')) return upstreamResponse(path, draft);
       if (path === 'user') return { login: 'owner' };
       throw new Error(`unexpected gh call: ${args.join(' ')}`);
     }, { owner: 'PraiseZhu', __login: 'owner' });
     const out = readFacts({ gh, rootRef: `${repo}#440`, now });
     assert.equal(graphqlCalls.length, expectCalls, `cross-repo draft=${draft}`);
-    assert.equal(out.children[0].upstream_pr?.unresolved_review_threads, expectCount);
+    assert.equal(out.children[0].pr?.unresolved_review_threads, expectCount);
     const rec = reconcile(out);
     assert.equal(rec.children[0].unresolved_review_threads, expectCount);
     if (!draft) {
@@ -4727,7 +4728,7 @@ test('#1066 SC2 & SC3：makecindy/cindy#28114 登记等待后，未解决讨论 
   assert.deepEqual(reconcile(make28114({ unresolved: 1, at: '2026-12-30T06:00:00Z', withWaiting: false })).due, []);
 });
 
-test('#1066 审查回归：非目标仓异常首行不中断对账，跨仓多候选按已记录 PR 号绑定', () => {
+test('#1066 审查回归：非目标仓异常首行不中断对账，跨仓多个匹配须交原执行方核实', () => {
   const repo = 'PraiseZhu/ai-workspace';
   const now = '2026-12-30T12:30:00Z';
   const passAt = '2026-12-30T05:26:33Z';
@@ -4768,7 +4769,7 @@ test('#1066 审查回归：非目标仓异常首行不中断对账，跨仓多�
     assert.equal(reconcile(out).children[0].stage, 'revising');
   }
 
-  // P2-4：时间线有多个跨仓开放 PR（#28114 与更大的 #28115，无论 #28115 是草稿还是正式），必须按已记录 PR 号绑定 #28114
+  // P2-4：时间线有多个跨仓开放 PR（#28114 与更大的 #28115，无论 #28115 是草稿还是正式），新规则要求停止推进并复判
   for (const extraDraft of [false, true]) {
     const queriedNumbers = [];
     const subRef = `${repo}#897`;
@@ -4813,15 +4814,15 @@ test('#1066 审查回归：非目标仓异常首行不中断对账，跨仓多�
           { event: 'cross-referenced', source: { issue: { number: 28115, repository_url: 'https://api.github.com/repos/makecindy/cindy', state: 'open', draft: extraDraft, body: `任务 issue：${subRef}`, pull_request: { merged_at: null } } } },
         ];
       }
+      if (path.startsWith('repos/makecindy/cindy/')) return upstreamResponse(path, path.endsWith('28115') && extraDraft);
       if (path === 'user') return { login: 'owner' };
       throw new Error(`unexpected gh call: ${args.join(' ')}`);
     }, { owner: 'PraiseZhu', __login: 'owner' });
     const out = readFacts({ gh, rootRef: `${repo}#440`, now });
-    assert.deepEqual(queriedNumbers, [28114], `extraDraft=${extraDraft} 只应查询已记录的 #28114`);
-    assert.equal(out.children[0].upstream_pr.number, 28114);
+    assert.deepEqual(queriedNumbers, []);
+    assert.match(out.children[0].pr_problem, /多个候选/);
     const rec = reconcile(out);
-    assert.equal(rec.due.length, 1);
-    assert.match(rec.due[0].reason, /PR #28114 有 1 条讨论没标已解决/);
+    assert.deepEqual(rec.due.map(d=>d.target), ['owner']);
   }
 });
 
@@ -4843,4 +4844,88 @@ test('#1066 SC4：PraiseZhu 与 xindong 名下仓登记等待时输出不变，�
     assert.deepEqual(after.due, []);
     assert.equal(JSON.stringify(after), JSON.stringify(before), repo);
   }
+});
+
+test('跨仓双草稿按同一上游修复恢复，换版不催转正式', () => {
+  const t = hm => '2027-01-01T' + hm + ':00Z';
+  const samples = [[1094,29588,'05:54','68e5c347','09:47'],[1102,29641,'07:32','932d24e9','10:02']];
+  const children = samples.map(([n,number,start,prefix,end],i) => {
+    const head = prefix.padEnd(40,'0');
+    const task = ref(n);
+    return child({ref:task, events:[
+      ev('dispatch',t('05:00'),{session:'worker'+i}),
+      ev(i?'verdict_pass':'verdict_revise',t(start),{pr:number,head:'16eb759f'.padEnd(40,'0')}),
+      ev('waiting',t('10:03'),{id:'wait'+i,pr:number,head,until:t('14:00'),external:{repo:'team/code'}})
+    ],pr:pr({number,head,repo:'team/code',failed_checks:true,last_check_completed_at:t(end)}),
+    recovery:{state:'resolved',at:t('10:04')}});
+  });
+  const before = children.map(c=>({...c,pr:null,recovery:null,events:c.events.slice(0,-1)}));
+  assert.deepEqual(dueOf(facts(before,{at:t('10:05')})),[]);
+  assert.deepEqual(dueOf(facts(before,{at:t('12:00')})),['wake_owner@1094']);
+  const run = () => reconcile(facts(children,{at:t('10:05'),charter:CHARTER})).due;
+  assert.deepEqual(run().map(d=>d.action),['wake_owner','wake_owner']);
+  assert.ok(run().every(d=>d.key.includes('recovery:') && !d.reason.includes('转正式')));
+  assert.deepEqual(run().map(d=>d.key),run().map(d=>d.key));
+  for (const c of children) c.pr.pending_checks=true;
+  assert.deepEqual(run(),[]);
+});
+
+function upstreamResponse(path, draft) {
+  if (path.endsWith('/status')) return { total_count:0 };
+  if (path.includes('/check-runs')) return {total_count:1,check_runs:[{head_sha:H1,status:'completed',conclusion:'success'}]};
+  if (path.includes('?')) return [];
+  return {number:Number(path.split('/').at(-1)),user:{login:'owner'}, body:'任务 issue：PraiseZhu/ai-workspace#897',
+    state:'open',draft,mergeable:true,created_at:'2026-12-28T15:03:55Z',
+    head:{ref:'topic',sha:H1,repo:{full_name:'PraiseZhu/cindy-fork'}},
+    base:{ref:'main',repo:{full_name:'makecindy/cindy'}}};
+}
+
+test('分页时间线到真实判定：两条草稿同轮恢复，旧检查、重复报卡住不算推进', () => {
+  const t = hm => '2027-01-01T' + hm + ':00Z';
+  const samples = [[1094,29588,'05:54','68e5c347','09:47'],[1102,29641,'07:32','932d24e9','10:02']];
+  const checks = ['devices','devices-2','devices-3','summary','summary-2'];
+  const external = {repo:'team/code',base:'main',fix:29671,replacement:29681,checks,owner:'dispatch'};
+  const base = {repo:{full_name:external.repo},ref:'main'};
+  const tasks = samples.map(([number,pr,start,prefix,end],i) => {
+    const head = prefix.padEnd(40,'0');
+    const events = [
+      {type:'dispatch',session:'worker'+i,at:t('05:00')},
+      {type:i?'verdict_pass':'verdict_revise',pr,head:'16eb759f'.padEnd(40,'0'),at:t(start)},
+      {type:'waiting',id:'wait'+i,pr,head,external,at:t('10:03'),what:'上游修复',evidence:'upstream',until:t('14:00')},
+      {type:'blocked',at:t('10:04'),note:'仍卡住'},
+    ];
+    return {number,pr,head,end,events,repository_url:'https://api.github.com/repos/'+R,
+      body:'> 子 issue · 对应 1 个 PR（PR 在 team/code，从 team/fork 提，指向 main）',state:'open'};
+  });
+  let fixed = false;
+  const gh = Object.assign(([method,path])=>{
+    assert.equal(method,'api');
+    if (path==='repos/acme/app/issues/440') return {number:440,state:'open',body:'root'};
+    if (path.includes('/sub_issues')) return tasks;
+    if (path.includes('/440/comments')) return [];
+    const task = tasks.find(c=>path.includes('/'+c.number+'/'));
+    if (task && path.includes('/comments')) return task.events.map((e,id)=>({id:id+1,user:{login:'owner'},
+      created_at:e.at,body:'<!-- approve-exec:event v1 '+JSON.stringify({...e,ref:ref(task.number)})+' -->'}));
+    if (task && path.includes('/timeline')) return path.endsWith('page=1') ? Array(100).fill({event:'mentioned'}) :
+      [{event:'cross-referenced',source:{issue:{number:task.pr,state:'open',body:'任务 issue：'+ref(task.number),
+        repository_url:'https://api.github.com/repos/team/code',pull_request:{}}}}];
+    if (!path.startsWith('repos/team/code/')) throw Error(path);
+    if (path.endsWith('/29671')) return {number:29671,state:'closed',merged_at:null,base};
+    if (path.endsWith('/29681')) return {number:29681,state:'closed',merged_at:t('10:04'),merge_commit_sha:H2,base};
+    if (path.includes('/compare/')) return {status:'identical',merge_base_commit:{sha:H2}};
+    const row = tasks.find(c=>path.endsWith('/'+c.pr) || path.includes(c.head));
+    if (path.includes('/check-runs')) return {total_count:5,check_runs:!row && !fixed ? [] : checks.map(name=>({
+      name,head_sha:row?.head ?? H2,status:'completed',conclusion:row?'failure':'success',completed_at:t(row?.end ?? '10:04')}))};
+    if (path.includes('?')) return [];
+    return {number:row.pr,body:'任务 issue：'+ref(row.number),user:{login:'owner'},draft:true,state:'open',base,
+      created_at:t('05:00'),head:{ref:'topic',repo:{full_name:'team/fork'},sha:row.head}};
+  },{__login:'owner'});
+  const run = () => reconcile(readFacts({gh,rootRef:ref(440),now:t('10:05')}));
+  assert.deepEqual(run().children.map(c=>c.pr),[29588,29641]);
+  assert.deepEqual(run().due.map(d=>d.target),['lead','lead']);
+  fixed=true;
+  const due=run().due;
+  assert.deepEqual(due.map(d=>d.ref),[ref(1094),ref(1102)]);
+  assert.ok(due.every(d=>d.key.includes('|wake_owner|recovery:')));
+  assert.deepEqual(run().due,due);
 });

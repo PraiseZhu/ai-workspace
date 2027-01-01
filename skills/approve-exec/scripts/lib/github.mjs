@@ -192,8 +192,9 @@ export function personalGhEnv(env = process.env) {
 export function isPullRead(args) {
   if (args.length !== 2 || !isReadOnlyGhRequest(args)) return false;
   const path = /^repos\/[\w.-]+\/[\w.-]+\/(.+)$/.exec(args[1])?.[1] ?? '';
-  return /^pulls(?:\/\d+(?:\/files)?)?(?:\?.*)?$/.test(path)
-    || /^commits\/[a-f0-9]{40}$/i.test(path)
+  return /^pulls(?:\/\d+(?:\/(?:files|reviews|commits))?)?(?:\?.*)?$/.test(path)
+    || /^issues\/\d+\/timeline\?per_page=100&page=\d+$/.test(path)
+    || /^commits\/[a-f0-9]{40}(?:\/(?:status|check-runs\?per_page=100))?$/i.test(path)
     || /^compare\/[\w.%-]+\.\.\.[a-f0-9]{40}$/i.test(path);
 }
 
