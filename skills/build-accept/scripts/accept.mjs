@@ -725,6 +725,38 @@ export function acceptanceEvidence(item, row, revision, now, authorization, cont
   return extra;
 }
 
+function expiredUnverified(row) {
+  const items = row.expired_unverified;
+  if (!Array.isArray(items) || !items.length || items.some(item => typeof item !== 'string' || !item.trim())) {
+    throw new Error(row.id + ' expired_unverified 需列出到期未取证项（非空字符串数组）');
+  }
+  if (row.result !== '通过') throw new Error(row.id + ' expired_unverified 只用于通过行');
+  return items.map(oneLine);
+}
+
+function expiredMarker(row) {
+  return '<!-- build-accept:expired v1 ' + row.id + ' ' + hashObject(row) + ' -->';
+}
+
+function checkExpiredRows(rows, report, now, retry) {
+  if (!rows.some(row => row.expired_unverified)) return;
+  // 同一决定重试时，最新评论就是本次已写入的结果。
+  const latest = report.verdicts.at(retry ? -2 : -1);
+  const times = new Map();
+  const body = latest?.revision === report.revision ? latest.comment.body : '';
+  const { passed } = parseVerdictResults(body, times);
+  // 分批到期时只续用同版本上一轮已批准的原行。普通通过行不能补写例外。
+  const markers = new Set(body.split(/\r?\n/).filter(line => line.startsWith('<!-- build-accept:expired ')));
+  for (const row of rows) {
+    if (!row.expired_unverified) continue;
+    if (passed.has(row.id) && markers.has(expiredMarker(row))) continue;
+    const at = times.get(row.id);
+    if (!at || !isValidIsoDateOrDateTime(at) || !(Date.parse(at) <= now)) {
+      throw new Error(row.id + ' expired_unverified 只用于上一轮上线后核已到期的通过行');
+    }
+  }
+}
+
 function checkResult(input, report, now, authorizationHost) {
   if (input?.revision !== report.revision) throw new Error('验收依据已变化，重新读取总 issue 后再判断');
   if (!Array.isArray(input.sc) || input.sc.length !== report.scope.items.length) {
@@ -773,6 +805,7 @@ function checkResult(input, report, now, authorizationHost) {
     return {
       ...item,
       ...extra,
+      ...(Object.hasOwn(row, 'expired_unverified') ? { expired_unverified: expiredUnverified(row) } : {}),
       result: row.result,
       evidence: row.evidence.trim(),
       problem,
@@ -786,6 +819,13 @@ function checkResult(input, report, now, authorizationHost) {
 const oneLine = (text) => text.replace(/\s+/g, ' ').trim();
 
 function formatResultLine(row) {
+  const line = formatEvidenceLine(row);
+  return row.expired_unverified
+    ? line + '。到期未取证：' + row.expired_unverified.join('、') + '。依据：上线后核不演练，到期无样本按已有结论关单'
+    : line;
+}
+
+function formatEvidenceLine(row) {
   const provSuffix = row.provenance_tag ? `；${oneLine(row.provenance_tag)}` : '';
   if (row.drill || row.images) {
     const parts = [row.evidence];
@@ -1120,7 +1160,7 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
   const runtime = merged.flatMap(({ ref, mergeCommit }) =>
     runtimeRows(entries.get(ref.toLowerCase()), mergeCommit).map(run => ({ pr: ref, merged: true, ...run })));
   for (const row of rows) {
-    if (row.result !== '通过' || row.drill || row.images || (row.layer !== 'github-live' && !DEVICE_LAYERS.has(row.layer))) continue;
+    if (row.result !== '通过' || row.expired_unverified || row.drill || row.images || (row.layer !== 'github-live' && !DEVICE_LAYERS.has(row.layer))) continue;
     const applicable = applicableRuns(runtime, row);
     // 老清单只有目标和来源，普通线上核对沿用原判据。已有首轮结果时直接核对，不依赖 SC 措辞。
     const hasReceipt = referencedRuns(runtime, row).some(r => {
@@ -1174,6 +1214,7 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
   const decision = hashObject(lines.length ? { decisionPayload, lines } : decisionPayload);
   const latest = report.verdicts.at(-1);
   const retry = latest?.revision === report.revision && latest.decision === decision;
+  checkExpiredRows(scDecision, report, evidenceTime, retry);
   const number = retry ? latest.number : (latest?.number ?? 0) + 1;
   const reply = {
     root: report.root.ref,
@@ -1268,6 +1309,7 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
         ]
       : [];
     const markerLines = [
+      ...scDecision.filter(row => row.expired_unverified).map(expiredMarker),
       ...(verificationBundle ? [formatVerdictVerificationMarker(verificationBundle)] : []),
       ...(verificationBundle?.correction ? [formatVerdictCorrectionMarker(verificationBundle.correction)] : []),
       `<!-- build-accept v1 ${report.revision} ${decision} -->`,
@@ -1427,7 +1469,7 @@ export function readAcceptanceCheckboxes(body, heading = null) {
   return { heading: matchedHeading, items };
 }
 
-export function parseVerdictResults(body) {
+export function parseVerdictResults(body, checkTimes = new Map()) {
   const lines = String(body ?? '').split(/\r?\n/);
   const passed = new Set();
   const manual = new Set();
@@ -1453,7 +1495,11 @@ export function parseVerdictResults(body) {
     seen.add(id);
     if (status === '通过') passed.add(id);
     else if (status === '人工手测') manual.add(id);
-    else if (status === '上线后核') postLaunch.add(id);
+    else if (status === '上线后核') {
+      postLaunch.add(id);
+      const time = /^- SC\d+\s+上线后核（核对时间：([^；]+)；/.exec(line);
+      if (time) checkTimes.set(id, time[1]);
+    }
     else failed.add(id);
   }
   return { passed, manual, postLaunch, failed };
