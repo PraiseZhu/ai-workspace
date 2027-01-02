@@ -1895,34 +1895,39 @@ function validateReplicaInputs(inputs, env = process.env) {
     if (typeof raw !== 'string' || !raw.trim() || raw.includes('\0')) {
       throw new VsError(EXIT_CODES.ERROR, 'INVALID_INPUT', 'replica run 的 --input 需要非空文件路径');
     }
-    const trimmed = raw.trim();
-    const absPath = resolve(expandHome(trimmed, env));
+    const expanded =
+      raw === '~'
+        ? expandHome('~', env)
+        : raw.startsWith('~/') || raw.startsWith('~\\')
+          ? join(expandHome('~', env), raw.slice(2))
+          : raw;
+    const absPath = resolve(expanded);
     const lst = lstatSync(absPath, { throwIfNoEntry: false });
     if (!lst) {
-      throw new VsError(EXIT_CODES.ERROR, 'INPUT_NOT_FOUND', `找不到 --input 文件：${trimmed}`, {
-        input: trimmed,
+      throw new VsError(EXIT_CODES.ERROR, 'INPUT_NOT_FOUND', `找不到 --input 文件：${raw}`, {
+        input: raw,
       });
     }
     if (lst.isSymbolicLink()) {
       throw new VsError(
         EXIT_CODES.RULE_REJECTED,
         'INPUT_SYMLINK_FORBIDDEN',
-        `--input 不能指向符号链接：${trimmed}`,
-        { input: trimmed },
+        `--input 不能指向符号链接：${raw}`,
+        { input: raw },
       );
     }
     if (!lst.isFile()) {
       throw new VsError(
         EXIT_CODES.ERROR,
         'INPUT_NOT_FILE',
-        `--input 必须指向普通文件，不能是目录或其他类型：${trimmed}`,
-        { input: trimmed },
+        `--input 必须指向普通文件，不能是目录或其他类型：${raw}`,
+        { input: raw },
       );
     }
     const name = basename(absPath);
     if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\\') || name.includes('\0')) {
-      throw new VsError(EXIT_CODES.ERROR, 'INVALID_INPUT', `--input 文件名无效：${trimmed}`, {
-        input: trimmed,
+      throw new VsError(EXIT_CODES.ERROR, 'INVALID_INPUT', `--input 文件名无效：${raw}`, {
+        input: raw,
       });
     }
     if (seenNames.has(name)) {
@@ -1930,12 +1935,12 @@ function validateReplicaInputs(inputs, env = process.env) {
         EXIT_CODES.ERROR,
         'DUPLICATE_INPUT_NAME',
         `存在同名的 --input 文件：${name}`,
-        { name, input: trimmed },
+        { name, input: raw },
       );
     }
     seenNames.add(name);
     validated.push({
-      rawPath: trimmed,
+      rawPath: raw,
       sourcePath: realpathSync(absPath),
       name,
       replicaRelPath: `${REPLICA_INPUTS_DIR}/${name}`,
@@ -3082,7 +3087,7 @@ function validateReplicaInputsReport(inputs) {
     if (typeof item.bytes !== 'number' || !Number.isSafeInteger(item.bytes) || item.bytes < 0) {
       issues.push(`报告 ${label} 缺少有效的字节数 bytes`);
     }
-    if (!SHA256_RE.test(String(item.sha256 || ''))) {
+    if (typeof item.sha256 !== 'string' || !SHA256_RE.test(item.sha256)) {
       issues.push(`报告 ${label} 缺少有效的 SHA-256 指纹`);
     }
   }
