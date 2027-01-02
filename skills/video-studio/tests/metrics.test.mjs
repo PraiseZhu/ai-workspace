@@ -598,8 +598,7 @@ test('SC1 synthetic film computes all new baseline metrics accurately while keep
     assert.equal(m.baseline.passed.total_sec, 16);
     assert.equal(m.baseline.passed.share_of_film, 0.4);
     assert.deepEqual(m.baseline.passed.shots, ['S01', 'S02']);
-    assert.equal(m.baseline.passed.by_day['2026-12-30'], 10);
-    assert.equal(m.baseline.passed.by_day['2026-12-31'], 6);
+    assert.deepEqual(m.baseline.passed.by_day, { '2026-12-30': 10, '2026-12-31': 6 });
     assert.equal(m.baseline.shot_start_to_pass_hours.median, 8);
 
     // qc_first_invalid_rate: 8 distinct first papers (5 valid, 3 invalid: 1 canary_only, 1 format_only, 1 both) -> 3/8 = 0.375
@@ -717,7 +716,7 @@ test('SC2 supports both legacy text-based and new choice-based answer formats an
         inputs: [{ file: 'shots/S06/v1/first.png', sha256: '1'.repeat(64) }],
         vision: [
           { file: 'vision-1.json', valid: true, canary: 'caught', route: 'video-qc', session_id: 'old-s1' },
-          { file: 'vision-2.json', valid: false, invalid_reason: 'BAD_SCHEMA', canary: 'caught', route: 'video-qc-b', session_id: 'old-s2' },
+          { file: 'vision-2.json', valid: false, invalid_reason: 'BAD_SCHEMA', canary: 'not_checked', route: 'video-qc-b', session_id: 'old-s2' },
         ],
         defects: [],
       }),
@@ -899,6 +898,33 @@ test('events privacy & validation guards reject session body fields, symlinks, a
     const rBadDate = runVs(['metrics', '--film', filmDir, '--since', '2026-02-30T00:00Z', '--json'], tmp.env);
     assert.equal(rBadDate.status, 1);
     assert.equal(JSON.parse(rBadDate.stdout).code, 'INVALID_TIME');
+  } finally {
+    tmp.cleanup();
+  }
+});
+
+test('events errors never echo malformed JSON, input keys or field values', () => {
+  const tmp = createTempEnv('vs-metrics-redaction-');
+  try {
+    const filmDir = join(tmp.root, 'film');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
+    const file = join(tmp.root, 'events.json');
+    const marker = 'PRIVATE_SENTINEL';
+    const cases = [
+      [marker, 'INVALID_EVENTS_FILE'],
+      ['[' + marker, 'INVALID_EVENTS_FILE'],
+      [JSON.stringify({ at: marker, kind: 'turn' }), 'INVALID_TIME'],
+      [JSON.stringify({ schema: marker, events: [] }), 'INVALID_EVENTS_FILE'],
+      [JSON.stringify({ [marker]: true }), 'EVENTS_FORBIDDEN_FIELD'],
+      [JSON.stringify({ [marker]: true, events: [] }), 'EVENTS_FORBIDDEN_FIELD'],
+    ];
+    for (const [input, code] of cases) {
+      writeFileSync(file, input);
+      const res = runVs(['metrics', '--film', filmDir, '--events', file, '--json'], tmp.env);
+      assert.notEqual(res.status, 0);
+      assert.equal(JSON.parse(res.stdout).code, code);
+      assert.doesNotMatch(res.stdout + res.stderr, /PRIVATE/);
+    }
   } finally {
     tmp.cleanup();
   }

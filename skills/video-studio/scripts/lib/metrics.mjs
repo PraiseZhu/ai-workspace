@@ -26,7 +26,7 @@ function parseStrictIsoMs(raw, label) {
   const s = raw.trim();
   const m = ISO_TIMESTAMP_RE.exec(s);
   if (!m) {
-    throw new VsError(EXIT_CODES.ERROR, 'INVALID_TIME', `${label} 时间格式无效：${s}`);
+    throw new VsError(EXIT_CODES.ERROR, 'INVALID_TIME', `${label} 时间格式无效`);
   }
   const year = Number(m[1]);
   const month = Number(m[2]);
@@ -37,11 +37,11 @@ function parseStrictIsoMs(raw, label) {
     check.getUTCMonth() + 1 !== month ||
     check.getUTCDate() !== day
   ) {
-    throw new VsError(EXIT_CODES.ERROR, 'INVALID_TIME', `${label} 日期不存在：${s}`);
+    throw new VsError(EXIT_CODES.ERROR, 'INVALID_TIME', `${label} 日期不存在`);
   }
   const ms = Date.parse(s);
   if (!Number.isFinite(ms)) {
-    throw new VsError(EXIT_CODES.ERROR, 'INVALID_TIME', `${label} 无法解析为时间：${s}`);
+    throw new VsError(EXIT_CODES.ERROR, 'INVALID_TIME', `${label} 无法解析为时间`);
   }
   return { iso: new Date(ms).toISOString(), ms };
 }
@@ -251,7 +251,7 @@ function validateEventRow(row, label) {
       throw new VsError(
         EXIT_CODES.RULE_REJECTED,
         'EVENTS_FORBIDDEN_FIELD',
-        `${label} 包含不允许的字段 "${key}"（仅允许计数所需字段：at、kind、role、count、noop；禁止携带会话正文或标识）`,
+        `${label} 包含不允许的字段（仅允许计数所需字段：at、kind、role、count、noop；禁止携带会话正文或标识）`,
       );
     }
   }
@@ -320,8 +320,8 @@ export function readEventsFile(eventsPath) {
     let parsed;
     try {
       parsed = JSON.parse(trimmed);
-    } catch (error) {
-      throw new VsError(EXIT_CODES.ERROR, 'INVALID_EVENTS_FILE', `--events JSON 解析失败：${error.message}`);
+    } catch {
+      throw new VsError(EXIT_CODES.ERROR, 'INVALID_EVENTS_FILE', '--events JSON 解析失败');
     }
     if (!Array.isArray(parsed)) {
       throw new VsError(EXIT_CODES.ERROR, 'INVALID_EVENTS_FILE', '--events 顶层必须为事件数组或 JSONL');
@@ -341,12 +341,12 @@ export function readEventsFile(eventsPath) {
           throw new VsError(
             EXIT_CODES.RULE_REJECTED,
             'EVENTS_FORBIDDEN_FIELD',
-            `--events 顶层包含不允许的字段 "${key}"（仅允许 schema、events）`,
+            `--events 顶层包含不允许的字段（仅允许 schema、events）`,
           );
         }
       }
       if (parsedWhole.schema !== undefined && parsedWhole.schema !== 1) {
-        throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_EVENTS_FILE', `--events 不支持的 schema 版本：${parsedWhole.schema}`);
+        throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_EVENTS_FILE', '--events 仅支持 schema 版本 1');
       }
       if (!Array.isArray(parsedWhole.events)) {
         throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_EVENTS_FILE', '--events 的 events 字段必须是数组');
@@ -361,11 +361,11 @@ export function readEventsFile(eventsPath) {
         let row;
         try {
           row = JSON.parse(line);
-        } catch (error) {
+        } catch {
           throw new VsError(
             EXIT_CODES.ERROR,
             'INVALID_EVENTS_FILE',
-            `--events 第 ${i + 1} 行不是合法 JSON：${error.message}`,
+            `--events 第 ${i + 1} 行不是合法 JSON`,
           );
         }
         items.push(validateEventRow(row, `events 第 ${i + 1} 行`));
@@ -397,7 +397,7 @@ function classifyInvalidRecord(rec) {
   if (rec.valid) return 'valid';
   const reasons = Array.isArray(rec.reasons) ? rec.reasons.filter((x) => typeof x === 'string') : [];
   const canaryMiss =
-    reasons.some((x) => x.includes('CANARY')) || (rec.canary != null && rec.canary !== 'caught');
+    reasons.some((x) => x.includes('CANARY')) || rec.canary === 'missed';
   const formatErr = reasons.some((x) => !x.includes('CANARY'));
   if (canaryMiss && formatErr) return 'both';
   if (canaryMiss) return 'canary_only';
@@ -612,9 +612,7 @@ function computeBaselineMetrics({
   if (sinceMs !== null && untilMs !== null) {
     const startDay = new Date(sinceMs);
     const startUtc = Date.UTC(startDay.getUTCFullYear(), startDay.getUTCMonth(), startDay.getUTCDate());
-    const endDay = new Date(untilMs);
-    const endUtc = Date.UTC(endDay.getUTCFullYear(), endDay.getUTCMonth(), endDay.getUTCDate());
-    for (let t = startUtc; t <= endUtc; t += MS_PER_DAY) {
+    for (let t = startUtc; t < untilMs; t += MS_PER_DAY) {
       byDay[new Date(t).toISOString().slice(0, 10)] = 0;
     }
   }
