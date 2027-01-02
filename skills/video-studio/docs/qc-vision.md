@@ -161,6 +161,7 @@ node scripts/vs.mjs qc observe \
 # 查当前待处置或已超 24 小时的程序提示
 node scripts/vs.mjs qc prompts --film <片子目录> [--shot <镜头号>] [--attempt <N>] [--overdue] [--at <ISO时间>] [--json]
 
+# 实际调用会话和 --session 均须匹配登记的片子主控。
 # 主控登记单条程序提示处置（绑定当前 pack_id 与 program.json 指纹）
 node scripts/vs.mjs qc dispose \
   --film <片子目录> --shot <镜头号> --attempt <N> \

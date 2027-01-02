@@ -5748,7 +5748,9 @@ export function recordProgramPromptDisposition({
   const normDisposition = normalizeProgramDisposition(disposition);
   const film = readFilm(dir);
   const shot = findShot(readShots(dir), shotId);
-  const dirCheck = verifyDirectorSession(dir, film, session);
+  const caller = env.CINDY_SESSION_ID || env.XDT_SESSION_ID || env.VIDEO_STUDIO_SESSION_ID;
+  const actorCheck = verifyDirectorSession(dir, film, caller);
+  const dirCheck = actorCheck.ok ? verifyDirectorSession(dir, film, session) : actorCheck;
   if (!dirCheck.ok) {
     throw new VsError(
       EXIT_CODES.RULE_REJECTED,

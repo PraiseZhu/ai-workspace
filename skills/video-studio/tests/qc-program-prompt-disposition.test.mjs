@@ -49,6 +49,7 @@ function setupProgramPromptEnv({
   beforePack = null,
 } = {}) {
   const e = setupVisionEnv('vs-ppd-', []);
+  e.env = { ...e.env, CINDY_SESSION_ID: DIRECTOR_SESSION, XDT_SESSION_ID: '', VIDEO_STUDIO_SESSION_ID: '' };
   mkdirSync(join(e.libDir, 'data'), { recursive: true });
   writeFileSync(
     join(e.libDir, 'data', 'trust.json'),
@@ -460,6 +461,18 @@ test('SC3: 处置校验与红线（非主控/非法选值/缺帧号/缺 program/
     );
     assert.notEqual(makerTry.status, 0);
     assert.match(makerTry.stdout + makerTry.stderr, /DISPOSITION_DIRECTOR_ONLY/);
+
+    // 声明的主控与实际调用会话必须分别校验，拒绝时不落账。
+    for (const caller of [MAKER_SESSION, '']) {
+      const result = runVs([
+        'qc', 'dispose', '--film', base.e.filmDir, '--shot', 'S07', '--attempt', '1',
+        '--prompt', 'event:4-5', '--disposition', '设计动作', '--frames', '4',
+        '--session', DIRECTOR_SESSION, '--reason', '核对实际调用会话', '--json',
+      ], { ...base.e.env, CINDY_SESSION_ID: caller });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stdout + result.stderr, /DISPOSITION_DIRECTOR_ONLY/);
+      assert.equal(existsSync(join(base.e.filmDir, PROGRAM_DISPOSITIONS_REL_PATH)), false);
+    }
 
     // 非法选值被拒
     const badChoice = runVs(
