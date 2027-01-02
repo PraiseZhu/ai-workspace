@@ -179,7 +179,7 @@ test('SC1 synthetic film computes all new baseline metrics accurately while keep
     // S01: keyframe v1 pass (in window) -> video v2 final pass on 12-30 (10s) -> video v3 final pass on 12-31 (duplicate shot pass must NOT double count)
     // S02: keyframe v1 fail -> keyframe v2 pass -> video v3 sample pass (ignored) -> video v4 final pass on 12-31 (6s)
     // S03: video v1 needs_human [program] at 2026-12-30T10:00Z -> pending 38h (>24h) as of 2027-01-01T00:00Z
-    // S04: video v1 needs_human [program] at 2026-12-31T12:00Z -> pending 12h (<=24h)
+    // S04: video v2 fail with a pending program prompt at 2026-12-31T12:00Z -> pending 12h (<=24h)
     //      plus keyframe v2 needs_human [program] resolved by program-dispositions.jsonl (must NOT be counted as pending)
     //      plus video v0 final pass BEFORE window at 2026-12-29T12:00Z (excluded from window passed_sec_per_day, still counted by legacy first_pass_rate_video!)
 
@@ -212,6 +212,7 @@ test('SC1 synthetic film computes all new baseline metrics accurately while keep
           seq: 1,
           pack_id: 'p-s01-1',
           file: 'vision-1.json',
+          sha256: '9'.repeat(64),
           valid: false,
           reasons: ['CANARY_MISSED'],
           canary: 'missed',
@@ -223,7 +224,8 @@ test('SC1 synthetic film computes all new baseline metrics accurately while keep
         JSON.stringify({
           seq: 2,
           pack_id: 'p-s01-1',
-          file: 'vision-1.json',
+          file: 'vision-2.json',
+          sha256: '9'.repeat(64),
           valid: true,
           reasons: [],
           canary: 'caught',
@@ -234,7 +236,8 @@ test('SC1 synthetic film computes all new baseline metrics accurately while keep
         JSON.stringify({
           seq: 3,
           pack_id: 'p-s01-1',
-          file: 'vision-2.json',
+          file: 'vision-3.json',
+          sha256: '9'.repeat(64),
           valid: true,
           reasons: [],
           canary: 'caught',
@@ -441,6 +444,10 @@ test('SC1 synthetic film computes all new baseline metrics accurately while keep
         result: 'needs_human',
         needs_human: ['program'],
         pack_id: 'p-s03-1',
+        program_prompts: {
+          resolved: false,
+          prompts: [{ prompt_id: 'a', status: 'disposed' }, { prompt_id: 'b', status: 'pending' }],
+        },
         recorded_at: '2026-12-30T10:00:00Z',
         defects: [],
       }),
@@ -462,7 +469,7 @@ test('SC1 synthetic film computes all new baseline metrics accurately while keep
         defects: [],
       }),
     );
-    // S04 v2 (video needs_human [program], pending 12h <= 24h)
+    // S04 v2 (a confirmed defect and a remaining pending prompt)
     mkdirSync(join(filmDir, 'qc', 'S04', 'v2'), { recursive: true });
     writeFileSync(
       join(filmDir, 'qc', 'S04', 'v2', 'report.json'),
@@ -472,11 +479,12 @@ test('SC1 synthetic film computes all new baseline metrics accurately while keep
         attempt: 2,
         kind: 'video',
         stage: 'final',
-        result: 'needs_human',
+        result: 'fail',
+        program_prompts: { resolved: false, prompts: [{ prompt_id: 'c', status: 'pending' }] },
         needs_human: ['program'],
         pack_id: 'p-s04-2',
         recorded_at: '2026-12-31T12:00:00Z',
-        defects: [],
+        defects: [{ type: 'flicker' }],
       }),
     );
     // S04 v3 (keyframe needs_human [program] BUT disposed in qc/program-dispositions.jsonl before until)
@@ -499,6 +507,10 @@ test('SC1 synthetic film computes all new baseline metrics accurately while keep
     );
     writeFileSync(
       join(filmDir, 'qc', 'program-dispositions.jsonl'),
+      JSON.stringify({
+        type: 'program_prompt_disposition', shot: 'S03', attempt: 1, pack_id: 'p-s03-1',
+        prompt_id: 'a', recorded_at: '2026-12-30T11:00:00Z',
+      }) + '\n' +
       JSON.stringify({
         type: 'program_prompt_disposition',
         shot: 'S04',
@@ -715,8 +727,8 @@ test('SC2 supports both legacy text-based and new choice-based answer formats an
         recorded_at: '2026-12-30T03:00:00Z',
         inputs: [{ file: 'shots/S06/v1/first.png', sha256: '1'.repeat(64) }],
         vision: [
-          { file: 'vision-1.json', valid: true, canary: 'caught', route: 'video-qc', session_id: 'old-s1' },
-          { file: 'vision-2.json', valid: false, invalid_reason: 'BAD_SCHEMA', canary: 'not_checked', route: 'video-qc-b', session_id: 'old-s2' },
+          { file: 'vision-1.json', valid: true, canary: 'caught', route: 'video-qc' },
+          { file: 'vision-2.json', valid: false, invalid_reason: 'BAD_SCHEMA', canary: 'not_checked', route: 'video-qc' },
         ],
         defects: [],
       }),
@@ -835,6 +847,9 @@ test('SC2 supports both legacy text-based and new choice-based answer formats an
     assert.equal(m.baseline.qc_first_invalid.invalid_first, 2);
     assert.equal(m.baseline.qc_first_invalid.format_only, 1);
     assert.equal(m.baseline.qc_first_invalid.canary_only, 1);
+    assert.equal(m.baseline.qc_first_invalid.anonymous_papers, 2);
+    assert.equal(m.qc_sessions_per_image.median, 2);
+    assert.equal(m.qc_sessions_per_shot.median, 2);
     assert.equal(m.baseline.events.turns, 3);
     assert.equal(m.baseline.events.wakes, 2);
 

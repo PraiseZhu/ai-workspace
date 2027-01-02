@@ -404,6 +404,14 @@ function classifyInvalidRecord(rec) {
   return 'format_only';
 }
 
+function paperIdentity(row, index) {
+  // qc record copies the same answer to a new numbered file on every submission.
+  if (typeof row.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(row.sha256)) {
+    return 'sha256:' + row.sha256.toLowerCase();
+  }
+  return 'file:' + (row.vision_path || row.file || `#${index + 1}`);
+}
+
 function collectVisionEntriesForAttempt(att) {
   if (Array.isArray(att.visionRecords) && att.visionRecords.length > 0) {
     return att.visionRecords.map((r, idx) => ({
@@ -411,9 +419,8 @@ function collectVisionEntriesForAttempt(att) {
       attempt: att.attempt,
       seq: typeof r.seq === 'number' ? r.seq : idx + 1,
       pack_id: r.pack_id ?? att.report?.pack_id ?? null,
-      file: r.vision_path || r.file || `#${idx + 1}`,
+      paper: paperIdentity(r, idx),
       verifier_session: extractVerifierSession(r),
-      route: r.route ?? null,
       valid: Boolean(r.valid),
       reasons: Array.isArray(r.reasons) ? r.reasons : r.invalid_reason ? [r.invalid_reason] : [],
       canary: r.canary ?? null,
@@ -440,12 +447,8 @@ function collectVisionEntriesForAttempt(att) {
         attempt: att.attempt,
         seq: typeof v.seq === 'number' ? v.seq : idx + 1,
         pack_id: v.pack_id ?? report.pack_id ?? null,
-        file: v.vision_path || v.file || `#${idx + 1}`,
-        verifier_session: extractVerifierSession({
-          ...v,
-          crew: v.crew || report.crew,
-        }),
-        route: v.route ?? null,
+        paper: paperIdentity(v, idx),
+        verifier_session: extractVerifierSession(v) || (report.vision.length === 1 ? extractCrewSession(report.crew) : null),
         valid,
         reasons,
         canary: v.canary ?? null,
@@ -469,9 +472,8 @@ function collectVisionEntriesForAttempt(att) {
         attempt: att.attempt,
         seq: 1,
         pack_id: report.pack_id ?? null,
-        file: 'report.json',
+        paper: 'file:report.json',
         verifier_session: extractVerifierSession(report),
-        route: null,
         valid: report.valid,
         reasons,
         canary: null,
@@ -678,7 +680,7 @@ function computeBaselineMetrics({
 
   const firstByPaper = new Map();
   for (const entry of allVisionEntries) {
-    const key = `${entry.shotId}|v${entry.attempt}|${entry.pack_id ?? ''}|${entry.file}|${entry.verifier_session ?? ''}`;
+    const key = JSON.stringify([entry.shotId, entry.attempt, entry.pack_id, entry.paper, entry.verifier_session]);
     if (!firstByPaper.has(key)) {
       firstByPaper.set(key, entry);
     }
@@ -694,6 +696,7 @@ function computeBaselineMetrics({
   const sessionsByImage = new Map();
   const sessionsByKeyframeImage = new Map();
 
+  let anonymousPapers = 0;
   for (const [paperKey, entry] of firstByPaper.entries()) {
     const cls = classifyInvalidRecord(entry);
     if (cls === 'valid') validFirst += 1;
@@ -704,8 +707,8 @@ function computeBaselineMetrics({
       else if (cls === 'both') bothInvalid += 1;
     }
 
-    const sessionId =
-      entry.verifier_session || (entry.route ? `route:${entry.route}` : `anon:${paperKey}`);
+    if (!entry.verifier_session) anonymousPapers += 1;
+    const sessionId = entry.verifier_session ? 'session:' + entry.verifier_session : 'anon:' + paperKey;
 
     if (!sessionsByShot.has(entry.shotId)) sessionsByShot.set(entry.shotId, new Set());
     sessionsByShot.get(entry.shotId).add(sessionId);
@@ -760,14 +763,20 @@ function computeBaselineMetrics({
   const programPromptItems = [];
   for (const att of latestBySlot.values()) {
     const r = att.report;
-    if (r.result !== 'needs_human') continue;
+    if (!['needs_human', 'fail'].includes(r.result)) continue;
     if (!Array.isArray(r.needs_human) || !r.needs_human.includes('program')) continue;
     if (r.program_prompts_resolved === true || r.program_prompts?.resolved === true) continue;
 
     const exactDisp =
       disposedPromptIdsByAttempt.get(`${att.shotId}|v${att.attempt}|${r.pack_id || ''}`) ||
       disposedPromptIdsByAttempt.get(`${att.shotId}|v${att.attempt}|`);
-    if (exactDisp && exactDisp.size > 0) {
+    const prompts = r.program_prompts?.prompts;
+    if (Array.isArray(prompts) && prompts.length > 0) {
+      // A disposition closes only its own prompt, even when it also marks the report failed.
+      const pending = prompts.some((prompt) =>
+        prompt?.status !== 'disposed' && !exactDisp?.has(prompt?.prompt_id));
+      if (!pending) continue;
+    } else if (exactDisp && exactDisp.size > 0) {
       const expectedIds = Array.isArray(r.program_prompts?.prompt_ids)
         ? r.program_prompts.prompt_ids
         : Array.isArray(r.program_prompts?.pending_prompt_ids)
@@ -969,6 +978,7 @@ function computeBaselineMetrics({
         valid_first: validFirst,
         invalid_first: invalidFirst,
         total_first: totalFirst,
+        anonymous_papers: anonymousPapers,
         canary_only: canaryOnly,
         format_only: formatOnly,
         both: bothInvalid,
