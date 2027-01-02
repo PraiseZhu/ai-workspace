@@ -24,6 +24,18 @@ function need(flags, names, sub) {
   }
 }
 
+function parseOptionalBooleanFlag(flags, name) {
+  if (!(name in flags)) return false;
+  const raw = flags[name];
+  if (raw === true || raw === false) return raw;
+  if (typeof raw === 'string') {
+    const lowered = raw.trim().toLowerCase();
+    if (lowered === 'true') return true;
+    if (lowered === 'false') return false;
+  }
+  throw new VsError(EXIT_CODES.ERROR, 'INVALID_FLAG_VALUE', `--${name} 只接受 true 或 false`);
+}
+
 function emit(ctx, flags, data, line) {
   if (flags.json || ctx.json) process.stdout.write(`${JSON.stringify(data, null, 2)}\n`);
   else process.stdout.write(`${line}\n`);
@@ -132,7 +144,7 @@ export async function run(argv, ctx = {}) {
       filmDir: flags.film,
       since: typeof flags.since === 'string' ? flags.since : null,
       until: typeof flags.until === 'string' ? flags.until : null,
-      reset: Boolean(flags.reset),
+      reset: parseOptionalBooleanFlag(flags, 'reset'),
       env,
     });
     const lines = [

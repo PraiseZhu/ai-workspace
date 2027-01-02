@@ -3283,36 +3283,57 @@ export function recordVision({
     recorded_at: recordedAt,
   };
   appendFileSync(join(aDir, 'vision-records.jsonl'), `${JSON.stringify(record)}\n`, 'utf8');
-  if (
-    key.canary?.suite &&
-    key.canary?.exam_item &&
-    (check.canary === 'caught' || (check.canary === 'missed' && check.reasons.includes('CANARY_MISSED')))
-  ) {
-    recordCanaryObservation({
-      libDir,
-      suite: key.canary.suite,
-      itemId: key.canary.exam_item,
-      sessionId: extractCanarySessionId(record),
-      packId: key.pack_id,
-      outcome: check.canary,
-      recordedAt,
-      film: film?.codename || null,
-      shot: shotId,
-      attempt: att,
-      route,
-      modelReadback: record.model_readback,
-      valid: record.valid,
-      reasons: record.reasons,
-      fileSha256: key.canary.file_sha256 || null,
-    });
-  }
+  const recordCanaryHealthSafely = () => {
+    if (
+      !key.canary?.suite ||
+      !key.canary?.exam_item ||
+      !(check.canary === 'caught' || (check.canary === 'missed' && check.reasons.includes('CANARY_MISSED')))
+    ) {
+      return null;
+    }
+    try {
+      recordCanaryObservation({
+        libDir,
+        suite: key.canary.suite,
+        itemId: key.canary.exam_item,
+        sessionId: extractCanarySessionId(record),
+        packId: key.pack_id,
+        outcome: check.canary,
+        recordedAt,
+        film: film?.codename || null,
+        shot: shotId,
+        attempt: att,
+        route,
+        modelReadback: record.model_readback,
+        valid: record.valid,
+        reasons: record.reasons,
+        fileSha256: key.canary.file_sha256 || null,
+        seq: record.seq,
+      });
+      return null;
+    } catch (err) {
+      const warning = {
+        code: err?.ruleCode || err?.code || 'CANARY_HEALTH_WRITE_FAILED',
+        message: err?.message || String(err),
+        replay_command: 'vs.mjs exam canary-replay --film <目录>',
+      };
+      process.stderr.write(`[CANARY_HEALTH_WARN] ${warning.code}: ${warning.message}（可修复后用 ${warning.replay_command} 重放补记）\n`);
+      return warning;
+    }
+  };
   const reportPath = join(aDir, 'report.json');
   if (selfQcMode && !record.valid && existsSync(reportPath)) {
     const existingReport = readJsonFile(reportPath, '已有验片报告 report.json');
     // 同包再次漏检仍须计算连续无效次数，已有报告保留原件。
     const awaitingRoute = existingReport.result === 'pending' && existingReport.awaiting_routes?.includes(route);
     if (existingReport.result !== 'invalid' && !awaitingRoute) {
-      return { record, report: existingReport, report_path: reportPath };
+      const canaryHealthWarning = recordCanaryHealthSafely();
+      return {
+        record,
+        report: existingReport,
+        report_path: reportPath,
+        ...(canaryHealthWarning ? { canary_health_warning: canaryHealthWarning } : {}),
+      };
     }
   }
   const synthesized = synthesizeReport({
@@ -3331,7 +3352,13 @@ export function recordVision({
     dispatcher: segCheck?.dispatcher_session || dispatcher,
     ...(record.valid ? { voidRequest } : {}),
   });
-  return { record, report: synthesized.report, report_path: synthesized.path };
+  const canaryHealthWarning = recordCanaryHealthSafely();
+  return {
+    record,
+    report: synthesized.report,
+    report_path: synthesized.path,
+    ...(canaryHealthWarning ? { canary_health_warning: canaryHealthWarning } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------
