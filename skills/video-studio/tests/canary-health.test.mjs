@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -1121,6 +1123,63 @@ test('审测回归：单片 --reset 保留其他片与主控恢复窗口；--res
     } finally {
       eMissingKey.cleanup();
     }
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('体检锁：并发回收死主锁不丢观测，空锁目录也能立即恢复', async () => {
+  const e = setupVisionEnv('vs-canary-lock-');
+  const lock = join(e.libDir, 'data', '.canary-health.lock');
+  try {
+    mkdirSync(lock, { recursive: true });
+    writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: 99999999, token: 'dead' }));
+    const moduleUrl = new URL('../scripts/lib/exam.mjs', import.meta.url);
+    const script = `
+      import { recordCanaryObservation } from ${JSON.stringify(moduleUrl.href)};
+      const [, libDir, id] = process.argv;
+      process.stdout.write('ready');
+      await new Promise(resolve => process.stdin.once('data', resolve));
+      process.stdin.destroy();
+      const result = recordCanaryObservation({
+        libDir, suite: 'hands', itemId: 'hands-01', sessionId: id, packId: id,
+        outcome: 'missed', reasons: ['CANARY_MISSED'],
+      });
+      if (!result.recorded) process.exitCode = 1;
+    `;
+    const ids = Array.from({ length: 24 }, (_, i) => `concurrent-${i}`);
+    const run = promisify(execFile);
+    // 等所有子进程加载完模块再一起放行，避免先启动的进程独自完成旧锁回收。
+    let ready = 0;
+    const jobs = ids.map(id => {
+      const job = run(process.execPath, ['--input-type=module', '-e', script, e.libDir, id], { timeout: 30000 });
+      job.child.stdout.once('data', () => {
+        if (++ready === ids.length) {
+          for (const { child } of jobs) child.stdin.end('go');
+        }
+      });
+      return job;
+    });
+    const results = await Promise.allSettled(jobs);
+    assert.deepEqual(results.filter(r => r.status === 'rejected').map(r => r.reason.stderr), []);
+    const item = readCanaryHealth(e.libDir).suites.hands.items['hands-01'];
+    assert.deepEqual(item.observations.map(o => o.session_id).sort(), ids.sort());
+    assert.equal(item.status, CANARY_STATUS_PAUSED);
+    assert.equal(existsSync(lock), false);
+
+    mkdirSync(lock);
+    writeFileSync(join(lock, 'owner-99999999-dead'), '');
+    assert.equal(recordCanaryObservation({
+      libDir: e.libDir, suite: 'hands', itemId: 'hands-01',
+      sessionId: 'after-dead', packId: 'after-dead', outcome: 'caught',
+    }).recorded, true);
+    assert.equal(existsSync(lock), false);
+    mkdirSync(lock);
+    assert.equal(recordCanaryObservation({
+      libDir: e.libDir, suite: 'hands', itemId: 'hands-01',
+      sessionId: 'after-crash', packId: 'after-crash', outcome: 'caught',
+    }).recorded, true);
+    assert.equal(existsSync(lock), false);
   } finally {
     e.cleanup();
   }
