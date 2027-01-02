@@ -28,7 +28,7 @@ Claude 工具名由 Pi 经 `cindy_mcp_list_tools` / `cindy_mcp_call_tool` 网关
 
 - **输出语言与结论先行**：面向用户必须简体中文（代码/命令/标识符/枚举 key/路径/URL/git hash 保持英文）；首段直接给结果与需决策项，不用「我先」「正在」开场。
 - **工作目录**：活跃项目在 `~/AI-Agent/Claude/projects/Project <Name>/`；不写桌面/下载/文档/`/tmp`；`~/AI-Agent/Claude/` 顶层只允许白名单项（见 `.workspace-allowlist`）。
-- **编码与交接**：先读再改、最小充分修改、测试断言行为。同一任务默认在当前会话完成；确需交接时运行 `node ~/.claude/scripts/handoff.mjs new <slug> --from pi` 写入 `~/AI-Agent/Codex/history/handoffs/`（见 `rules-lib/context-checkpoint.md`）。
+- **编码与交接**：先读再改、最小充分修改、测试断言行为；修根因不打补丁（预算/授权/安全/外部限额上限照旧），热点路径先测基线并逼近硬件上限、只留测得出的收益，冷门 bug 保持简单（细则见 `rules-lib/code-style.md`「根因与性能」）。同一任务默认在当前会话完成；确需交接时运行 `node ~/.claude/scripts/handoff.mjs new <slug> --from pi` 写入 `~/AI-Agent/Codex/history/handoffs/`（见 `rules-lib/context-checkpoint.md`）。
 - **建议诚实性**：≥2 条建议每条须写可观测痛点，写不出就删，不用「全面/优化/提升」充数。
 - **派工与 PR**：派工传智能路由 `model_group`（`praise-*` / 视频 `video-*`），对应表见 `~/.claude/rules/orca-model-routing.md`（Opus 5.6 角色禁令见 `~/.claude/rules/restricted-executor.md`），真源在 `sync/model-groups.routes.json`，禁凭记忆填模型（仅用户当次点名精确 model id 时改传 `agent` + `model` + `effort`）。按目标仓规则与当次授权提交 PR（旧 `submit-pr` 已归档），提交不等于授权合并。
 
