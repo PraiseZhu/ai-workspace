@@ -285,7 +285,7 @@ vs.mjs exam pack --suite "likeness-示例 系列" --film "$FILM"
 - **自动停抽条件**：同一道对照题在当前在用窗口内，至少 **2 个独立会话**累计漏检至少 **3 次**（按单题计数）时，自动标记为 `paused_pending_review`（`停抽待主控复核`）并写入停抽时间与原因：
   - 仅 1 个会话漏检 3 次、或 2 个独立会话各漏检 1 次（累计 2 次）时，不触发停抽，照常抽用。
   - 停抽后，下一次 `selectCanary`（`qc pack`）自动跳过该题；若某考卷所有可用对照题均已停抽，出包直接报 `NO_CANARY`（`canary_version: 1` 写 `needs_human: ["canary"]`），不回退抽用停抽题。
-  - `vs.mjs exam status --suite <考卷> --json` 在 `canary_health` 中列出每道对照题的 `shown`、`caught`、`missed`、`hit_rate`、`sessions`、`caught_sessions`、`missed_sessions` 与状态，并在 `canary_health.paused_items` 列出所有「停抽待主控复核」题目（纯文本输出亦附列 `CANARY_PAUSED` 行）。存量片子或隔离复制品重放历史验片记录可执行 `vs.mjs exam canary-replay --film <目录> [--since <ISO>] [--until <ISO>] [--reset] [--json]`；`--reset` 只接受布尔值（`true`/`false`），重建范围仅限于所指定 `--film` 的记录，保留其他片子统计与已登记的主控复核/恢复窗口。
+  - `vs.mjs exam status --suite <考卷> --json` 在 `canary_health` 中列出每道对照题的 `shown`、`caught`、`missed`、`hit_rate`、`sessions`、`caught_sessions`、`missed_sessions` 与状态，并在 `canary_health.paused_items` 列出所有「停抽待主控复核」题目（纯文本输出亦附列 `CANARY_PAUSED` 行）。存量片子或隔离复制品重放历史验片记录可执行 `vs.mjs exam canary-replay --film <目录> [--since <ISO>] [--until <ISO>] [--reset] [--json]`；`--reset` 只接受布尔开关或 `--reset=true|false`（不接受多余位置参数或重复时间边界），重建范围仅限于所指定 `--film` 且存在对应答案键 `key.json` 的可重建包，保留其他片子统计、缺键包的既有统计与已登记的主控复核/恢复窗口。
 - **红线不变**：
   - **不改标准答案**，**不删题**（停抽只暂停 `selectCanary` 抽用，考卷清单 `exam-manifest.json` 里的原题与原答案不动）；
   - **不放宽对照题漏检作废**：含对照题漏检（`CANARY_MISSED`）的答卷仍整卷作废，触发停抽当次及停抽前已判的结论不变；
