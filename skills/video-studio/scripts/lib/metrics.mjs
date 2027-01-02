@@ -770,29 +770,25 @@ function computeBaselineMetrics({
     const exactDisp =
       disposedPromptIdsByAttempt.get(`${att.shotId}|v${att.attempt}|${r.pack_id || ''}`) ||
       disposedPromptIdsByAttempt.get(`${att.shotId}|v${att.attempt}|`);
-    const prompts = r.program_prompts?.prompts;
-    if (Array.isArray(prompts) && prompts.length > 0) {
-      // A disposition closes only its own prompt, even when it also marks the report failed.
-      const pending = prompts.some((prompt) =>
-        prompt?.status !== 'disposed' && !exactDisp?.has(prompt?.prompt_id));
+    // A program blocker alone (e.g. missing program.json) is not an actionable prompt.
+    const summary = r.program_prompts;
+    if (!summary) continue;
+    if (Array.isArray(summary.prompts)) {
+      const pending = summary.prompts.some((prompt) =>
+        prompt?.status === 'pending' && prompt.prompt_id && !exactDisp?.has(prompt.prompt_id));
       if (!pending) continue;
-    } else if (exactDisp && exactDisp.size > 0) {
-      const expectedIds = Array.isArray(r.program_prompts?.prompt_ids)
-        ? r.program_prompts.prompt_ids
-        : Array.isArray(r.program_prompts?.pending_prompt_ids)
-          ? r.program_prompts.pending_prompt_ids
-          : null;
-      if (expectedIds && expectedIds.length > 0) {
-        if (expectedIds.every((id) => exactDisp.has(id))) continue;
-      } else if (typeof r.program_prompts?.pending_count === 'number' && r.program_prompts.pending_count > 0) {
-        if (exactDisp.size >= r.program_prompts.pending_count) continue;
-      } else {
+    } else {
+      const ids = summary.pending_prompt_ids ?? summary.prompt_ids;
+      if (Array.isArray(ids)) {
+        if (!ids.some((id) => id && !exactDisp?.has(id))) continue;
+      } else if (!Number.isInteger(summary.pending_count) || summary.pending_count <= (exactDisp?.size ?? 0)) {
         continue;
       }
     }
 
-    const detectedRaw = r.program_prompts?.detected_at || r.recorded_at;
-    const detectedMs = tryParseIsoMs(detectedRaw);
+    const detectedMs = tryParseIsoMs(summary.detected_at) ?? tryParseIsoMs(r.recorded_at);
+    const dueMs = tryParseIsoMs(summary.due_at) ??
+      (detectedMs === null ? null : detectedMs + PROGRAM_PROMPT_DEADLINE_HOURS * MS_PER_HOUR);
     const pendingHours =
       detectedMs !== null ? roundTo(Math.max(0, (asOfMs - detectedMs) / MS_PER_HOUR), 2) : 0;
     programPromptItems.push({
@@ -802,7 +798,7 @@ function computeBaselineMetrics({
       ...(r.endpoint ? { endpoint: r.endpoint } : {}),
       detected_at: detectedMs !== null ? new Date(detectedMs).toISOString() : null,
       pending_hours: pendingHours,
-      over_24h: pendingHours > PROGRAM_PROMPT_DEADLINE_HOURS,
+      over_24h: dueMs !== null && asOfMs >= dueMs,
     });
   }
   programPromptItems.sort((a, b) => {

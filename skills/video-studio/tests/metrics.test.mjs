@@ -1008,3 +1008,39 @@ test('D33 synthetic window checks five independent metrics without substituting 
     tmp.cleanup();
   }
 });
+
+test('program blocks require a pending prompt and use the exact deadline before rounding', () => {
+  const tmp = createTempEnv('vs-metrics-deadline-');
+  try {
+    const filmDir = join(tmp.root, 'film');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
+    const shot = JSON.parse(readFileSync(join(filmDir, 'shots.json'), 'utf8')).shots[0].id;
+    const dir = join(filmDir, 'qc', shot, 'v1');
+    mkdirSync(dir, { recursive: true });
+    const recorded_at = '2026-12-30T12:00:00Z';
+    const pending = { resolved: false, detected_at: recorded_at, prompts: [{ prompt_id: 'a', status: 'pending' }] };
+    function measure(program_prompts, until = '2026-12-31T12:00:00Z') {
+      writeFileSync(join(dir, 'report.json'), JSON.stringify({
+        schema: 1, shot, attempt: 1, kind: 'video', stage: 'final', recorded_at,
+        result: 'needs_human', needs_human: ['program'], program_prompts,
+      }));
+      const res = runVs(['metrics', '--film', filmDir, '--since', recorded_at, '--until', until, '--json'], tmp.env);
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+      const { pending_count, over_24h_count, items } = JSON.parse(res.stdout).program_prompt_pending;
+      return [pending_count, over_24h_count, items[0]?.over_24h];
+    }
+    assert.deepEqual([
+      measure(undefined),
+      measure({ ...pending, prompts: [] }),
+      measure(pending, '2026-12-31T11:59:59Z'),
+      measure(pending),
+      measure(pending, '2026-12-31T12:00:10Z'),
+      measure({ ...pending, due_at: '2026-12-31T12:01:00Z' }, '2026-12-31T12:00:30Z'),
+    ], [
+      [0, 0, undefined], [0, 0, undefined], [1, 0, false],
+      [1, 1, true], [1, 1, true], [1, 0, false],
+    ]);
+  } finally {
+    tmp.cleanup();
+  }
+});
