@@ -217,6 +217,44 @@ test('SC6：不带 ci_check 的条目在临时 worktree 中先跑 setup 再跑�
   }
 });
 
+test('#1140：工作台反证恢复后与普通检出一样通过隔离位置检查', () => {
+  const fixture = makeFixtureRepo({
+    baseFiles: { 'value.mjs': 'export default false;' },
+    prFiles: {
+      'value.mjs': 'export default true;',
+      'probe.test.mjs': [
+        'import assert from "node:assert/strict";',
+        'import { realpathSync } from "node:fs";',
+        'import { tmpdir } from "node:os";',
+        'import { sep } from "node:path";',
+        'import value from "./value.mjs";',
+        'assert.ok(!process.cwd().startsWith(realpathSync(tmpdir()) + sep));',
+        'assert.ok(value);',
+      ].join('\n'),
+    },
+  });
+  const tempKey = process.platform === 'win32' ? 'TEMP' : 'TMPDIR';
+  const previous = process.env[tempKey];
+  try {
+    // 单独指定系统临时根，避免夹具仓本身也落在模拟的禁区里。
+    process.env[tempKey] = mkdtempSync(join(fixture.dir, 'system-tmp-'));
+    execFileSync(process.execPath, ['probe.test.mjs'], { cwd: fixture.dir });
+    const repo = 'PraiseZhu/ai-workspace';
+    const result = verifyPr({
+      repo, pr: 1, repoDir: fixture.dir, head: fixture.headSha, base: fixture.baseSha,
+      card: { ...BASE_CARD, repo, targeted_test: 'node {files}' },
+    });
+    const { status, before_exit_code, after_exit_code } = result.counterexample;
+    assert.equal(after_exit_code, 0, result.counterexample.detail);
+    assert.equal(before_exit_code, 1);
+    assert.equal(status, 'red_then_green');
+  } finally {
+    if (previous === undefined) delete process.env[tempKey];
+    else process.env[tempKey] = previous;
+    fixture.cleanup();
+  }
+});
+
 test('SC7：反证四态（red_then_green / not_red / not_applicable / error）全部覆盖，含 PR 新加代码文件删除与恢复', () => {
   const card = {
     ...BASE_CARD,
