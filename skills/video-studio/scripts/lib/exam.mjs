@@ -4,7 +4,7 @@
 // - 看图题 exam pack / exam grade（照正式验片格式出包，答案只进 data/qc-keys/exam/）
 // - 可信表 $LIB/data/trust.json，exam status 读它
 // - 漏检回灌 escape add
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   appendFileSync,
   closeSync,
@@ -18,6 +18,8 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  rmdirSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -2619,7 +2621,6 @@ export const CANARY_STATUS_QUARANTINED = 'quarantined';
 export const CANARY_STATUS_RETIRED = 'retired';
 export const CANARY_PAUSED_LABEL = '停抽待主控复核';
 
-const CANARY_LOCK_STALE_MS = 30_000;
 const CANARY_LOCK_WAIT_MS = 25;
 const CANARY_LOCK_MAX_RETRIES = 200;
 const SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
@@ -2723,13 +2724,51 @@ function isPidAlive(pid) {
   }
 }
 
-function readLockOwner(lockDir) {
+// 只删除本次看到的标记。即使其他进程已换锁，rmdir 也不会删除非空的新锁。
+function releaseCanaryLock(lockDir, marker) {
+  if (marker) {
+    try {
+      unlinkSync(join(lockDir, marker));
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
   try {
-    const raw = readFileSync(join(lockDir, 'owner.json'), 'utf8');
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch {
-    return null;
+    rmdirSync(lockDir);
+  } catch (error) {
+    if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error;
+  }
+}
+
+function recoverCanaryLock(lockDir) {
+  try {
+    const entries = readdirSync(lockDir);
+    if (entries.length === 0) {
+      releaseCanaryLock(lockDir);
+      return true;
+    }
+    if (entries.length !== 1) return false;
+    const [marker] = entries;
+    const match = /^owner-(\d+)-[a-zA-Z0-9_-]+$/.exec(marker);
+    let pid;
+    if (match) {
+      pid = Number(match[1]);
+    } else if (marker === 'owner.json') {
+      // 兼容旧版崩溃留下的锁。新版从不复用这个文件名。
+      try {
+        pid = JSON.parse(readFileSync(join(lockDir, marker), 'utf8'))?.pid;
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+      }
+    } else {
+      return false;
+    }
+    if (isPidAlive(pid)) return false;
+    releaseCanaryLock(lockDir, marker);
+    return true;
+  } catch (error) {
+    if (error.code === 'ENOENT') return true;
+    throw error;
   }
 }
 
@@ -2737,56 +2776,34 @@ function withCanaryHealthLock(libDir, fn) {
   const dataDir = join(libDir, 'data');
   mkdirSync(dataDir, { recursive: true });
   const lockDir = join(dataDir, '.canary-health.lock');
-  const ownerFile = join(lockDir, 'owner.json');
-  const token = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  // 同卷先备好非空目录再原子发布，避免暴露尚未写入持有者的锁。
+  const marker = `owner-${process.pid}-${randomUUID()}`;
+  const staged = mkdtempSync(`${lockDir}-`);
   let acquired = false;
-  for (let attempt = 0; attempt < CANARY_LOCK_MAX_RETRIES; attempt += 1) {
-    try {
-      mkdirSync(lockDir);
-      writeFileSync(ownerFile, JSON.stringify({ pid: process.pid, token, acquired_at: new Date().toISOString() }), 'utf8');
-      acquired = true;
-      break;
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      let stale = false;
-      try {
-        const st = lstatSync(lockDir);
-        const owner = readLockOwner(lockDir);
-        if (owner && Number.isInteger(owner.pid) && owner.pid > 0) {
-          stale = !isPidAlive(owner.pid);
-        } else {
-          stale = Date.now() - st.mtimeMs > CANARY_LOCK_STALE_MS;
-        }
-      } catch (statErr) {
-        if (statErr.code === 'ENOENT') continue;
-        throw statErr;
-      }
-      if (stale) {
-        const ownerBeforeRemove = readLockOwner(lockDir);
-        if (!ownerBeforeRemove || !isPidAlive(ownerBeforeRemove.pid)) {
-          rmSync(lockDir, { recursive: true, force: true });
-          continue;
-        }
-      }
-      sleepSync(CANARY_LOCK_WAIT_MS);
-    }
-  }
-  if (!acquired) {
-    throw new VsError(EXIT_CODES.ERROR, 'CANARY_HEALTH_LOCKED', `对照题体检记录锁超时：${lockDir}`);
-  }
-  const assertLockOwner = () => {
-    const current = readLockOwner(lockDir);
-    if (!current || current.token !== token) {
-      throw new VsError(EXIT_CODES.ERROR, 'CANARY_LOCK_LOST', `对照题体检记录锁已失效，取消写回：${lockDir}`);
-    }
-  };
   try {
-    return fn(assertLockOwner);
-  } finally {
-    const current = readLockOwner(lockDir);
-    if (current && current.token === token) {
-      rmSync(lockDir, { recursive: true, force: true });
+    writeFileSync(join(staged, marker), '');
+    for (let attempt = 0; attempt < CANARY_LOCK_MAX_RETRIES; attempt += 1) {
+      try {
+        renameSync(staged, lockDir);
+        acquired = true;
+        break;
+      } catch (error) {
+        if (!['EEXIST', 'ENOTEMPTY'].includes(error.code) &&
+            !(process.platform === 'win32' && error.code === 'EPERM' && existsSync(lockDir))) throw error;
+        if (!recoverCanaryLock(lockDir)) sleepSync(CANARY_LOCK_WAIT_MS);
+      }
     }
+    if (!acquired) {
+      throw new VsError(EXIT_CODES.ERROR, 'CANARY_HEALTH_LOCKED', `对照题体检记录锁超时：${lockDir}`);
+    }
+    return fn(() => {
+      if (!existsSync(join(lockDir, marker))) {
+        throw new VsError(EXIT_CODES.ERROR, 'CANARY_LOCK_LOST', `对照题体检记录锁已失效，取消写回：${lockDir}`);
+      }
+    });
+  } finally {
+    if (acquired) releaseCanaryLock(lockDir, marker);
+    else rmSync(staged, { recursive: true, force: true });
   }
 }
 
