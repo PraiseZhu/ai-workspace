@@ -641,3 +641,235 @@ test('边界与反例：签批承接报告过期/失败报风险不拦开拍；�
   assert.equal(runVs(['ready', '--film', fx.filmDir, '--gate', 'g0', '--carryover-report', corruptCo], fx.env).status, 1);
   assert.equal(runVs(['ready', '--film', fx.filmDir, '--gate', 'g0', '--unknown-flag', '1'], fx.env).status, 1);
 });
+
+test('隔离 SC2 + 新片仅 face_closeup 触发 hands：样片与签批承接均达标、仅能力块不达标时不拦开拍且停拍类型无自相矛盾', (t) => {
+  const closeupOnlyShots = [
+    {
+      id: 'S01',
+      shot_type: 'portrait_closeup',
+      duration_sec: 5,
+      mode: 'A',
+      hands_visible: false,
+      face_closeup: true,
+      camera_move: false,
+      characters: ['E'],
+    },
+    {
+      id: 'S02',
+      shot_type: 'wide_bg',
+      duration_sec: 4,
+      mode: 'A',
+      hands_visible: false,
+      face_closeup: false,
+      camera_move: false,
+      characters: [],
+    },
+  ];
+  const fx = buildCapabilityFixture(t, { likenessDefectCount: 10, shotsOverride: closeupOnlyShots });
+
+  // 样片全部跑通 + 签批承接报告带有效指纹且全部通过
+  const planOut = JSON.parse(runVs(['plan', '--film', fx.filmDir, '--json'], fx.env).stdout);
+  for (const shotId of planOut.sample_shots) {
+    writeJson(join(fx.filmDir, 'qc', shotId, 'v1', 'report.json'), { kind: 'keyframe', verdict: 'pass' });
+    writeJson(join(fx.filmDir, 'qc', shotId, 'v2', 'report.json'), { kind: 'video', verdict: 'pass' });
+  }
+  const carryoverPath = join(fx.root, 'carryover-ok.json');
+  writeJson(carryoverPath, {
+    schema: 1,
+    film_json_sha256: fx.filmJsonSha,
+    drills: {
+      adopt_character_ref: { status: 'passed', g0_verified: true, egress_verified: true },
+      single_shot_upgrade: { status: 'passed', g0_verified: true, egress_verified: true },
+    },
+  });
+
+  // 仅 hands 对照题命中率 60%（3/5）不达标，likeness 与 program 均达标
+  const trialsPath = join(fx.root, 'trials-only-cap-fail.jsonl');
+  const rows = [];
+  for (let i = 1; i <= 5; i += 1) {
+    rows.push({
+      category: 'hands',
+      route: 'video-qc-b',
+      pack_id: `h-${i}`,
+      valid: true,
+      canary: i <= 3 ? 'caught' : 'missed',
+      canary_item: 'hands-01',
+      model_readback: MODEL_QC_B,
+    });
+    rows.push({
+      category: 'likeness',
+      route: 'video-qc-b',
+      pack_id: `l-${i}`,
+      valid: true,
+      canary: 'caught',
+      canary_item: 'L01',
+      model_readback: MODEL_QC_B,
+    });
+    rows.push({ category: 'program', route: 'program', pack_id: `p-${i}`, valid: true });
+  }
+  writeJsonl(trialsPath, rows);
+
+  const filmBefore = snapshotTree(fx.filmDir);
+  const libBefore = snapshotTree(fx.libDir);
+
+  const res = runVs(
+    ['ready', '--film', fx.filmDir, '--gate', 'g0', '--trials', trialsPath, '--carryover-report', carryoverPath, '--json'],
+    fx.env,
+  );
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  const out = JSON.parse(res.stdout);
+
+  assert.equal(out.exit_code, 0);
+  assert.equal(out.blocks_g0, false);
+  assert.equal(out.capability_ready, false);
+  assert.equal(out.status, 'ready_with_risks');
+  assert.equal(out.representative_samples.ok, true);
+  assert.equal(out.approval_carryover.ok, true);
+  assert.equal(out.capability.ok, false);
+  assert.equal(out.capability.categories.hands.ok, false);
+  assert.deepEqual(out.capability.categories.hands.affected_shot_types, ['face_closeup']);
+  assert.deepEqual(out.paused_shot_types, ['face_closeup']);
+
+  const handsDisp = out.pending_dispositions.find((d) => d.category === 'hands' && d.code === 'CANARY_HIT_RATE_LOW');
+  assert.ok(handsDisp);
+  assert.deepEqual(handsDisp.pause_shot_types, ['face_closeup']);
+  assert.match(handsDisp.recommended_action, /人物脸部特写镜头/);
+  assert.doesNotMatch(handsDisp.recommended_action, /含手部镜头/);
+
+  assert.deepEqual(snapshotTree(fx.filmDir), filmBefore);
+  assert.deepEqual(snapshotTree(fx.libDir), libBefore);
+});
+
+test('能力防穿透回归：错路由试答被忽略、重复 pack_id 去重、缺对照题观测报 CANARY_EVIDENCE_MISSING、关键帧 program.json 不冒充 motion、缺指纹签批承接报 UNBOUND', (t) => {
+  const fx = buildCapabilityFixture(t, { likenessDefectCount: 10, programTrusted: true, motionTrusted: true });
+
+  // 1) 为所有样本镜头写入通过报告，但把 5 个关键帧 program.json 放到 camera_move=true 的 S06 下，验证不冒充 motion
+  const planOut = JSON.parse(runVs(['plan', '--film', fx.filmDir, '--json'], fx.env).stdout);
+  for (const shotId of planOut.sample_shots) {
+    writeJson(join(fx.filmDir, 'qc', shotId, 'v1', 'report.json'), { kind: 'keyframe', verdict: 'pass' });
+    writeJson(join(fx.filmDir, 'qc', shotId, 'v2', 'report.json'), { kind: 'video', verdict: 'pass' });
+  }
+  for (let v = 1; v <= 5; v += 1) {
+    writeJson(join(fx.filmDir, 'qc', 'S06', `v${v}`, 'program.json'), {
+      kind: 'keyframe',
+      verdict: 'pass',
+      checks: { grain: { ok: true } },
+    });
+  }
+
+  // 2) 错路由（video-qc）5 包 + 正确路由重复 pack_id 5 次（去重后仅 1 包）+ likeness 5 个去重包但无对照题观测
+  const trialsPath = join(fx.root, 'trials-bypass-attempt.jsonl');
+  const rows = [];
+  for (let i = 1; i <= 5; i += 1) {
+    // 非新片路由 video-qc 的试答与对照题必须被忽略
+    rows.push({
+      category: 'hands',
+      route: 'video-qc',
+      pack_id: `wrong-route-${i}`,
+      valid: true,
+      canary: 'caught',
+      canary_item: 'hands-01',
+      model_readback: MODEL_QC,
+    });
+    // 正确路由但全部复用同一个 pack_id，去重后只算 1 包
+    rows.push({
+      category: 'hands',
+      route: 'video-qc-b',
+      pack_id: 'dup-pack-only-one',
+      valid: true,
+      canary: 'caught',
+      canary_item: 'hands-01',
+      model_readback: MODEL_QC_B,
+    });
+    // likeness 5 个不同 pack_id 全部有效，但刻意不给任何对照题观测 → 必须报 CANARY_EVIDENCE_MISSING
+    rows.push({
+      category: 'likeness',
+      route: 'video-qc-b',
+      pack_id: `lk-no-canary-${i}`,
+      valid: true,
+      model_readback: MODEL_QC_B,
+    });
+  }
+  writeJsonl(trialsPath, rows);
+
+  // 3) 签批承接报告省略 film_json_sha256 → 必须报 APPROVAL_CARRYOVER_UNBOUND
+  const unboundPath = join(fx.root, 'carryover-unbound.json');
+  writeJson(unboundPath, {
+    schema: 1,
+    drills: {
+      adopt_character_ref: { status: 'passed', g0_verified: true, egress_verified: true },
+      single_shot_upgrade: { status: 'passed', g0_verified: true, egress_verified: true },
+    },
+  });
+
+  const res = runVs(
+    ['ready', '--film', fx.filmDir, '--gate', 'g0', '--trials', trialsPath, '--carryover-report', unboundPath, '--json'],
+    fx.env,
+  );
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  const out = JSON.parse(res.stdout);
+
+  assert.equal(out.capability_ready, false);
+  assert.equal(out.status, 'ready_with_risks');
+
+  // hands：5 个错路由被忽略，5 个重复 pack_id 去重后只算 1 包
+  assert.equal(out.capability.categories.hands.trial_packs, 1);
+  assert.ok(out.risks.some((r) => r.category === 'hands' && r.code === 'TRIAL_PACKS_INSUFFICIENT'));
+  const handsShort = out.risks.find((r) => r.category === 'hands' && r.code === 'TRIAL_PACKS_INSUFFICIENT');
+  assert.equal(handsShort.metrics.off_route_packs_ignored, 5);
+  assert.equal(handsShort.metrics.duplicate_packs_skipped, 4);
+
+  // likeness：试答 5 包够数，但缺少对照题观测 → CANARY_EVIDENCE_MISSING，不能算 ready
+  assert.equal(out.capability.categories.likeness.trial_packs, 5);
+  assert.equal(out.capability.categories.likeness.canary.hit_rate, null);
+  assert.equal(out.capability.categories.likeness.ok, false);
+  assert.ok(out.risks.some((r) => r.category === 'likeness' && r.code === 'CANARY_EVIDENCE_MISSING'));
+
+  // program 拿到 5 个关键帧 program.json，motion 仍是 0 包
+  assert.equal(out.capability.categories.program.trial_packs, 5);
+  assert.equal(out.capability.categories.motion.trial_packs, 0);
+  assert.ok(out.risks.some((r) => r.category === 'motion' && r.code === 'TRIAL_PACKS_INSUFFICIENT'));
+
+  // approval_carryover 缺指纹绑定 → APPROVAL_CARRYOVER_UNBOUND
+  assert.equal(out.approval_carryover.ok, false);
+  assert.equal(out.approval_carryover.status, 'unbound');
+  assert.equal(out.approval_carryover.fingerprint_bound, false);
+  assert.ok(out.risks.some((r) => r.code === 'APPROVAL_CARRYOVER_UNBOUND'));
+});
+
+test('硬停保底回归：pre_budget 超限时即使片内自动发现的能力/签批文件损坏仍保留退出码 2 与 PRE_BUDGET_EXCEEDED；无硬停时损坏文件退出 1', (t) => {
+  const fx = buildCapabilityFixture(t, { likenessDefectCount: 10 });
+
+  // 写入损坏的自动发现片内试答与签批承接文件
+  writeFileSync(join(fx.filmDir, 'qc', 'readiness-trials.jsonl'), '{corrupt json line\n', 'utf8');
+  mkdirSync(join(fx.filmDir, 'review', 'evidence'), { recursive: true });
+  writeFileSync(join(fx.filmDir, 'review', 'evidence', 'approval-carryover.json'), '{bad carryover', 'utf8');
+
+  // 无管线阻断时，自动发现的损坏文件必须退出 1（fail-closed）
+  const noBlockRes = runVs(['ready', '--film', fx.filmDir, '--gate', 'g0', '--json'], fx.env);
+  assert.equal(noBlockRes.status, 1);
+
+  // 追加 61 条回执触发 PRE_BUDGET_EXCEEDED 后，必须保留退出码 2 并报告 PRE_BUDGET_EXCEEDED 与诊断读取错误
+  const receipts = [];
+  for (let i = 1; i <= 61; i += 1) {
+    receipts.push({
+      task_id: `pre-budget-corrupt-${i}`,
+      shot_id: 'S06',
+      kind: 'keyframe',
+      channel: 'mivo',
+      submitted_at: '2027-01-01T00:00:00.000Z',
+    });
+  }
+  writeJsonl(join(fx.filmDir, 'v1', 'receipts.jsonl'), receipts);
+
+  const overRes = runVs(['ready', '--film', fx.filmDir, '--gate', 'g0', '--json'], fx.env);
+  assert.equal(overRes.status, 2, overRes.stdout + overRes.stderr);
+  const out = JSON.parse(overRes.stdout);
+  assert.equal(out.exit_code, 2);
+  assert.equal(out.blocks_g0, true);
+  assert.equal(out.checks.pre_budget.ok, false);
+  assert.equal(out.checks.pre_budget.code, 'PRE_BUDGET_EXCEEDED');
+  assert.ok(out.issues.some((i) => i.category === 'pre_budget' && i.code === 'PRE_BUDGET_EXCEEDED'));
+  assert.ok(out.risks.some((r) => r.code === 'CAPABILITY_READ_ERROR'));
+  assert.ok(out.risks.some((r) => r.code === 'APPROVAL_CARRYOVER_READ_ERROR'));
+});

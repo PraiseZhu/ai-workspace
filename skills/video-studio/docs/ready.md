@@ -38,27 +38,27 @@ node skills/video-studio/scripts/vs.mjs ready --film <片子目录> --gate g0 [-
 除额度等管线硬停外，以下三块不达标只输出风险清单（`risks`）、待主控处置项（`pending_dispositions`）与建议先停的镜头类型（`paused_shot_types`），**不把退出码拉成 `2`，也不把风险报告当成能力已就绪**（只要存在任意风险，`capability_ready` 必为 `false`、`status` 为 `ready_with_risks` 或 `blocked`）：
 
 1. **能力块（`capability`）**：
-   - 覆盖四类验片：`hands`、`likeness`、`motion`、`program`（按本片镜头标记判断是否涉及；不涉及的类别标 `not_applicable`）。
-   - **达标线**：
-     - 真实路由试答包数：**≥ 5 包**（`CAPABILITY_THRESHOLDS.min_trial_packs = 5`）；
-     - 答卷有效率：**≥ 90%**（`CAPABILITY_THRESHOLDS.valid_rate = 0.9`）；
-     - 对照题命中率（`hands` / `likeness`）：综合命中率与单题命中率均 **≥ 90%**（`CAPABILITY_THRESHOLDS.canary_hit_rate = 0.9`），且无停抽待复核题。
+   - 覆盖四类验片：`hands`、`likeness`、`motion`、`program`（按本片镜头标记判断是否涉及；不涉及的类别标 `not_applicable`）。其中片内 `qc/<镜>/v<N>/program.json` 仅在 `kind === "video"` 或 `checks` 显式含 `motion` / `video_motion` / `camera_motion` 键时计入 `motion` 试答，关键帧 `program.json` 不冒充运动检测。
+   - **达标线（按本片实际路由逐路核对并按 `route + pack_id` 去重）**：
+     - 真实路由试答包数：本片每条必需路由均 **≥ 5 个不重复包**（`CAPABILITY_THRESHOLDS.min_trial_packs = 5`）；非本片路由的试答与对照题记录会被忽略（记入 `off_route_packs_ignored`），重复 `pack_id` 仅计一次（记入 `duplicate_packs_skipped`）；
+     - 答卷有效率：综合与每条必需路由均 **≥ 90%**（`CAPABILITY_THRESHOLDS.valid_rate = 0.9`）；
+     - 对照题命中率（`hands` / `likeness`）：须存在有效对照题观测，且综合命中率与单题命中率均 **≥ 90%**（`CAPABILITY_THRESHOLDS.canary_hit_rate = 0.9`）、无停抽待复核题；若无任何对照题观测（`hit_rate === null`）记 `CANARY_EVIDENCE_MISSING`，绝不判能力已就绪。
    - 只读读取资料库 `canary-health.json`（若片内已有 `qc/*/v*/vision-records.jsonl` 则做内存只读重放，绝不落盘），复用 `exam.mjs` 按会话去重的每题命中率、停抽状态与 `likeness` 样本不足（`insufficient_sample`）及 95% 置信区间。
-   - 任一涉及类别不达标时，列出具体错误码（`CANARY_HIT_RATE_LOW`、`EXAM_INSUFFICIENT_SAMPLE`、`TRIAL_VALID_RATE_LOW`、`TRIAL_PACKS_INSUFFICIENT`、`EXAM_UNTRUSTED`）、实测数据、受影响镜头，并在 `pending_dispositions` 与 `paused_shot_types` 中写明哪类镜头先停（如 `hands_visible`、`face_closeup`、`camera_move`）、其余非受影响镜头照常开拍。
+   - 任一涉及类别不达标时，列出具体错误码（`CANARY_HIT_RATE_LOW`、`CANARY_EVIDENCE_MISSING`、`EXAM_INSUFFICIENT_SAMPLE`、`TRIAL_VALID_RATE_LOW`、`TRIAL_PACKS_INSUFFICIENT`、`EXAM_UNTRUSTED`）、实测数据、受影响镜头，并在 `pending_dispositions` 与 `paused_shot_types` 中按实际受影响镜头标记写明哪类镜头先停（如 `hands_visible`、`face_closeup`、`camera_move`；新片仅由 `face_closeup` 触发 `hands` 时按 `face_closeup` 报停），其余非受影响镜头照常开拍。
 2. **代表性样片清单（`representative_samples`）**：
    - 直接复用 `plan.mjs`（`planFilm`）对本片选出的高风险样本镜头（`sample_shots`）、高风险镜头类型（`high_risk_shot_types`）与风险构成（`high_risk_categories`），保证与 `vs.mjs plan` 选出的高风险镜头类型完全一致。
    - 只读核对 `qc/<镜>/v<N>/report.json`，统计样本镜头是否已跑完「出图→验片→视频→验片」闭环；未全部跑通时记 `REPRESENTATIVE_SAMPLES_INCOMPLETE` 风险与待主控处置项，不拦签开拍。
 3. **签批承接演练结果（`approval_carryover`）**：
-   - 只读核对隔离快照上「补登参考图（`adopt_character_ref`）」「单镜升版（`single_shot_upgrade`）」两次演练是否均通过且 `g0` 与外传（`egress`）签批均可验签，并校对报告 `film_json_sha256` 与当前 `film.json` 是否一致；同时附当前在盘 `g0`/`egress` 验签状态与 `rehearse verify` 只读摘要。
-   - 未演练、演练失败或报告过期时记 `APPROVAL_CARRYOVER_NOT_VERIFIED` / `APPROVAL_CARRYOVER_FAILED` / `APPROVAL_CARRYOVER_STALE` 风险与待主控处置项，不拦签开拍。
+   - 只读核对隔离快照上「补登参考图（`adopt_character_ref`）」「单镜升版（`single_shot_upgrade`）」两次演练是否均通过且 `g0` 与外传（`egress`）签批均可验签，并强制校对报告包含合法 64 位十六进制 `film_json_sha256` 且与当前 `film.json` 一致；同时附当前在盘 `g0`/`egress` 验签状态与 `rehearse verify` 只读摘要。
+   - 未演练、缺指纹绑定、演练失败或报告过期时分别记 `APPROVAL_CARRYOVER_NOT_VERIFIED` / `APPROVAL_CARRYOVER_UNBOUND` / `APPROVAL_CARRYOVER_FAILED` / `APPROVAL_CARRYOVER_STALE` 风险与待主控处置项，不拦签开拍。
 
 ## 退出码
 
 | 退出码 | 含义 |
 |---|---|
 | `0` | 管线前提（含开拍前额度）全部通过，允许继续签 `g0`。当 `capability_ready === true`（`status === "ready"`）时表示三块能力也全部达标；当 `capability_ready === false`（`status === "ready_with_risks"`）时表示存在能力/样片/签批承接风险，须按 `pending_dispositions` 与 `paused_shot_types` 处置，**不可视为能力已就绪** |
-| `2` | 管线阻断项不通过（含特写对照图缺失、考卷 `untrusted`/`pending_retest` 等非样本不足错误、或开拍前额度超限/损坏），逐项输出镜号、角色、考卷、路由和原因，阻止签 `g0` |
-| `1` | 参数有误，或读不到片子目录、`film.json`、`shots.json`、`bible.json`、资料库、考卷清单/可信表，或显式/既有试答记录与演练报告损坏 |
+| `2` | 管线阻断项不通过（含特写对照图缺失、考卷 `untrusted`/`pending_retest` 等非样本不足错误、或开拍前额度超限/损坏），逐项输出镜号、角色、考卷、路由和原因，阻止签 `g0`；此时若自动发现的片内试答/演练证据文件损坏，会附带 `CAPABILITY_READ_ERROR` / `APPROVAL_CARRYOVER_READ_ERROR` 诊断风险并**保留退出码 `2`**，不被退出 `1` 掩盖 |
+| `1` | 参数有误，或读不到片子目录、`film.json`、`shots.json`、`bible.json`、资料库、考卷清单/可信表，或显式 `--trials`/`--carryover-report` 损坏，或在无管线硬停时自动发现的片内试答/演练报告损坏 |
 
 ## 与 `intent check`、`rehearse verify` 的先后顺序
 

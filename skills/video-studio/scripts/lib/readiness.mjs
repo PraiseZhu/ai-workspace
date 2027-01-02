@@ -81,6 +81,7 @@ const RISK_CATEGORY_LABELS = Object.freeze({
 });
 
 const VALID_TRIAL_CATEGORIES = new Set(['hands', 'likeness', 'motion', 'program']);
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 
 function asReadError(error, fallbackCode, fallbackMessage) {
   if (error instanceof VsError) {
@@ -496,8 +497,12 @@ function scanFilmQcDataReadOnly(filmDir, libDir, film, shots) {
           programTrials.program.push(item);
           const hasMotion =
             prog.kind === 'video' ||
-            Boolean(prog.checks && (Object.hasOwn(prog.checks, 'motion') || Object.hasOwn(prog.checks, 'video_motion'))) ||
-            Boolean(shot?.camera_move);
+            Boolean(
+              prog.checks &&
+                (Object.hasOwn(prog.checks, 'motion') ||
+                  Object.hasOwn(prog.checks, 'video_motion') ||
+                  Object.hasOwn(prog.checks, 'camera_motion')),
+            );
           if (hasMotion) {
             programTrials.motion.push(item);
           }
@@ -528,19 +533,51 @@ function scanFilmQcDataReadOnly(filmDir, libDir, film, shots) {
   return { visionTrials, programTrials, sampleShotQc, hasVisionRecordsFile };
 }
 
-function summarizeCanaryForSuite({ libDir, suite, manifestSuite, replayedSuites, explicitTrials }) {
-  const baseSummary = replayedSuites?.[suite] || buildSuiteCanaryHealthSummary(libDir, suite, manifestSuite || null);
+function emptyQcScan() {
+  return {
+    visionTrials: { hands: [], likeness: [] },
+    programTrials: { program: [], motion: [] },
+    sampleShotQc: new Map(),
+    hasVisionRecordsFile: false,
+  };
+}
+
+function resolveTrialRouteKey(rec, expectedRoutes) {
+  if (rec.route) return rec.route;
+  if (expectedRoutes.length === 1) return expectedRoutes[0];
+  return null;
+}
+
+function summarizeCanaryForSuite({
+  libDir,
+  suite,
+  manifestSuite,
+  replayedSuites,
+  explicitTrials,
+  expectedRoutes = [],
+  canaryHealthReadable = true,
+}) {
+  const baseSummary =
+    replayedSuites?.[suite] ||
+    (canaryHealthReadable ? buildSuiteCanaryHealthSummary(libDir, suite, manifestSuite || null) : { suite, items: [] });
   const itemMap = new Map();
   for (const item of baseSummary.items || []) {
     itemMap.set(item.id, { ...item });
   }
 
+  const expectedRouteSet = new Set(expectedRoutes);
+  const seenExplicitKeys = new Set();
   let extraShown = 0;
   let extraCaught = 0;
   let extraMissed = 0;
 
   for (const rec of explicitTrials) {
     if (rec.canary !== 'caught' && rec.canary !== 'missed') continue;
+    const routeKey = expectedRouteSet.size > 0 ? resolveTrialRouteKey(rec, expectedRoutes) : (rec.route || '');
+    if (expectedRouteSet.size > 0 && (!routeKey || !expectedRouteSet.has(routeKey))) continue;
+    const dedupKey = `${routeKey}\0${rec.pack_id}\0${rec.canary_item || ''}`;
+    if (seenExplicitKeys.has(dedupKey)) continue;
+    seenExplicitKeys.add(dedupKey);
     if (rec.canary_item) {
       const existing = itemMap.get(rec.canary_item) || {
         id: rec.canary_item,
@@ -631,6 +668,7 @@ function summarizeCanaryForSuite({ libDir, suite, manifestSuite, replayedSuites,
 }
 
 function summarizeTrialRecords(records, expectedRoutes, routeMetaByRoute) {
+  const expectedRouteSet = new Set(expectedRoutes);
   const byRoute = new Map();
   for (const r of expectedRoutes) {
     byRoute.set(r, {
@@ -648,27 +686,30 @@ function summarizeTrialRecords(records, expectedRoutes, routeMetaByRoute) {
 
   let totalPacks = 0;
   let validPacks = 0;
+  let offRoutePacksIgnored = 0;
+  let duplicatePacksSkipped = 0;
+  const seenPacks = new Set();
   const allModels = new Set();
   for (const meta of routeMetaByRoute.values()) {
     if (meta?.model_readback) allModels.add(meta.model_readback);
   }
 
   for (const rec of records) {
+    const routeKey = resolveTrialRouteKey(rec, expectedRoutes);
+    if (!routeKey || !expectedRouteSet.has(routeKey)) {
+      offRoutePacksIgnored += 1;
+      continue;
+    }
+    const dedupKey = `${routeKey}\0${rec.pack_id}`;
+    if (seenPacks.has(dedupKey)) {
+      duplicatePacksSkipped += 1;
+      continue;
+    }
+    seenPacks.add(dedupKey);
+
     totalPacks += 1;
     if (rec.valid) validPacks += 1;
     if (rec.model_readback) allModels.add(rec.model_readback);
-    const routeKey = rec.route || (expectedRoutes.length === 1 ? expectedRoutes[0] : 'unattributed');
-    if (!byRoute.has(routeKey)) {
-      byRoute.set(routeKey, {
-        route: routeKey,
-        trial_packs: 0,
-        valid_packs: 0,
-        valid_rate: null,
-        models_readback: new Set(),
-        exam_status: routeMetaByRoute.get(routeKey)?.status ?? null,
-        exam_model_readback: routeMetaByRoute.get(routeKey)?.model_readback ?? null,
-      });
-    }
     const bucket = byRoute.get(routeKey);
     bucket.trial_packs += 1;
     if (rec.valid) bucket.valid_packs += 1;
@@ -688,6 +729,8 @@ function summarizeTrialRecords(records, expectedRoutes, routeMetaByRoute) {
     trial_packs: totalPacks,
     valid_packs: validPacks,
     valid_rate: totalPacks > 0 ? Number((validPacks / totalPacks).toFixed(4)) : null,
+    off_route_packs_ignored: offRoutePacksIgnored,
+    duplicate_packs_skipped: duplicatePacksSkipped,
     models_readback: [...allModels].sort(),
     routes: routeSummaries,
   };
@@ -707,8 +750,20 @@ function buildCapabilityBlock({
   configPath,
   trialsPath,
   qcScan,
+  preserveBlockingFailure = false,
+  qcScanReadError = null,
 }) {
+  const readErrors = [];
+  if (qcScanReadError) {
+    readErrors.push({
+      code: qcScanReadError.ruleCode || 'QC_SCAN_UNREADABLE',
+      message: qcScanReadError instanceof Error ? qcScanReadError.message : String(qcScanReadError),
+      source: join(filmDir, 'qc'),
+    });
+  }
+
   // 1) 若存在显式 --trials 或片内 qc/readiness-trials.jsonl，只读加载
+  //    显式 --trials 损坏始终退出 1；自动发现的片内文件在已存在管线阻断项时记诊断风险、保留退出码 2
   let explicitTrials = [];
   let trialSourcePath = null;
   if (trialsPath) {
@@ -719,16 +774,40 @@ function buildCapabilityBlock({
     const defaultTrials = join(filmDir, 'qc', 'readiness-trials.jsonl');
     const st = lstatSync(defaultTrials, { throwIfNoEntry: false });
     if (st) {
-      explicitTrials = readTrialRecordsFile(defaultTrials, { required: true });
-      trialSourcePath = defaultTrials;
+      if (preserveBlockingFailure) {
+        try {
+          explicitTrials = readTrialRecordsFile(defaultTrials, { required: true });
+          trialSourcePath = defaultTrials;
+        } catch (error) {
+          readErrors.push({
+            code: error.ruleCode || 'TRIAL_RECORDS_UNREADABLE',
+            message: error instanceof Error ? error.message : String(error),
+            source: defaultTrials,
+          });
+        }
+      } else {
+        explicitTrials = readTrialRecordsFile(defaultTrials, { required: true });
+        trialSourcePath = defaultTrials;
+      }
     }
   }
 
   // 2) 只读读取对照题体检（canary-health.json + 如有 vision-records.jsonl 则内存重放，绝不落盘）
+  let canaryHealthReadable = true;
   try {
     readCanaryHealth(libDir, { required: false });
   } catch (error) {
-    throw asReadError(error, 'CANARY_HEALTH_UNREADABLE', `无法读取对照题体检记录（${libDir}）`);
+    const wrapped = asReadError(error, 'CANARY_HEALTH_UNREADABLE', `无法读取对照题体检记录（${libDir}）`);
+    if (preserveBlockingFailure) {
+      canaryHealthReadable = false;
+      readErrors.push({
+        code: wrapped.ruleCode || 'CANARY_HEALTH_UNREADABLE',
+        message: wrapped.message,
+        source: libDir,
+      });
+    } else {
+      throw wrapped;
+    }
   }
 
   let replayedSuites = null;
@@ -743,7 +822,16 @@ function buildCapabilityBlock({
       });
       replayedSuites = replayed.suites || {};
     } catch (error) {
-      throw asReadError(error, 'CANARY_REPLAY_UNREADABLE', `只读重放对照题命中率失败（${filmDir}）`);
+      const wrapped = asReadError(error, 'CANARY_REPLAY_UNREADABLE', `只读重放对照题命中率失败（${filmDir}）`);
+      if (preserveBlockingFailure) {
+        readErrors.push({
+          code: wrapped.ruleCode || 'CANARY_REPLAY_UNREADABLE',
+          message: wrapped.message,
+          source: filmDir,
+        });
+      } else {
+        throw wrapped;
+      }
     }
   }
 
@@ -799,10 +887,21 @@ function buildCapabilityBlock({
     });
   };
 
+  const shotsById = new Map(shots.map((s) => [s.id, s]));
+
   // --- 类别 1：hands ---
   {
     const required = suiteShots.has('hands');
     const affectedShots = suiteShots.get('hands') || [];
+    const handsAffectedObjs = affectedShots.map((id) => shotsById.get(id)).filter(Boolean);
+    const handsPauseShotTypes = [];
+    if (handsAffectedObjs.some((s) => Boolean(s.hands_visible))) handsPauseShotTypes.push('hands_visible');
+    if (handsAffectedObjs.some((s) => Boolean(s.face_closeup) && !s.hands_visible)) {
+      handsPauseShotTypes.push('face_closeup');
+    }
+    if (handsPauseShotTypes.length === 0) handsPauseShotTypes.push('hands_visible');
+    const handsPauseLabels = handsPauseShotTypes.map((t) => SHOT_TYPE_LABELS[t] || t).join('、');
+
     const reqInfo = requiredSuiteByName.get('hands') || null;
     const expectedRoutes = reqInfo ? reqInfo.required_routes : sortedFilmRoutes;
     const routeMeta = new Map((reqInfo?.routes || []).map((r) => [r.route, r]));
@@ -814,6 +913,8 @@ function buildCapabilityBlock({
       manifestSuite: manifest.suites?.hands || null,
       replayedSuites,
       explicitTrials: explicitByCategory.hands,
+      expectedRoutes,
+      canaryHealthReadable,
     });
 
     const catRisks = [];
@@ -834,7 +935,7 @@ function buildCapabilityBlock({
           code: 'CANARY_HIT_RATE_LOW',
           categoryKey: 'hands',
           suite: 'hands',
-          pauseShotTypes: ['hands_visible'],
+          pauseShotTypes: handsPauseShotTypes,
           affectedShots,
           summary,
           metrics: {
@@ -846,18 +947,39 @@ function buildCapabilityBlock({
             low_hit_items: canarySummary.low_hit_items,
             paused_items: canarySummary.paused_items,
           },
-          recommendedAction:
-            '先停手部可见镜头（hands_visible）自动放行，主控复核停抽/低命中对照题或改换验片路由与方法，其余非手部镜头照常开拍',
+          recommendedAction: `先停${handsPauseLabels}自动放行，主控复核停抽/低命中对照题或改换验片路由与方法，其余非受影响镜头照常开拍`,
+        });
+      } else if (canarySummary.total_shown === 0 || canarySummary.hit_rate === null) {
+        catRisks.push('CANARY_EVIDENCE_MISSING');
+        pushRiskAndDisposition({
+          code: 'CANARY_EVIDENCE_MISSING',
+          categoryKey: 'hands',
+          suite: 'hands',
+          pauseShotTypes: handsPauseShotTypes,
+          affectedShots,
+          summary: 'hands 缺少本片真实路由对照题命中观测，无法确认对照题命中率 ≥ 90%',
+          metrics: {
+            canary_hit_rate: null,
+            total_shown: 0,
+            threshold: CAPABILITY_THRESHOLDS.canary_hit_rate,
+          },
+          recommendedAction: `先停${handsPauseLabels}批量放行，在真实路由补足含 hands 对照题的试答并确认命中率 ≥ 90%，其余非受影响镜头照常开拍`,
         });
       }
 
-      if (trialSummary.trial_packs > 0 && trialSummary.valid_rate < CAPABILITY_THRESHOLDS.valid_rate) {
+      const lowValidRoutes = trialSummary.routes.filter(
+        (r) => r.trial_packs > 0 && r.valid_rate < CAPABILITY_THRESHOLDS.valid_rate,
+      );
+      if (
+        (trialSummary.trial_packs > 0 && trialSummary.valid_rate < CAPABILITY_THRESHOLDS.valid_rate) ||
+        lowValidRoutes.length > 0
+      ) {
         catRisks.push('TRIAL_VALID_RATE_LOW');
         pushRiskAndDisposition({
           code: 'TRIAL_VALID_RATE_LOW',
           categoryKey: 'hands',
           suite: 'hands',
-          pauseShotTypes: ['hands_visible'],
+          pauseShotTypes: handsPauseShotTypes,
           affectedShots,
           summary: `hands 真实路由试答有效率 ${formatPct(trialSummary.valid_rate)}（${trialSummary.valid_packs}/${trialSummary.trial_packs}）低于 90% 达标线`,
           metrics: {
@@ -867,27 +989,29 @@ function buildCapabilityBlock({
             threshold: CAPABILITY_THRESHOLDS.valid_rate,
             routes: trialSummary.routes,
           },
-          recommendedAction:
-            '先停手部可见镜头（hands_visible）批量放行，核查无效答卷原因并修正提示或改换路由，其余镜头照常开拍',
+          recommendedAction: `先停${handsPauseLabels}批量放行，核查无效答卷原因并修正提示或改换路由，其余非受影响镜头照常开拍`,
         });
       }
 
-      if (trialSummary.trial_packs < CAPABILITY_THRESHOLDS.min_trial_packs) {
+      const shortRoutes = trialSummary.routes.filter((r) => r.trial_packs < CAPABILITY_THRESHOLDS.min_trial_packs);
+      if (trialSummary.trial_packs < CAPABILITY_THRESHOLDS.min_trial_packs || shortRoutes.length > 0) {
+        const shortDetail = shortRoutes.map((r) => `${r.route}=${r.trial_packs}包`).join('、');
         catRisks.push('TRIAL_PACKS_INSUFFICIENT');
         pushRiskAndDisposition({
           code: 'TRIAL_PACKS_INSUFFICIENT',
           categoryKey: 'hands',
           suite: 'hands',
-          pauseShotTypes: ['hands_visible'],
+          pauseShotTypes: handsPauseShotTypes,
           affectedShots,
-          summary: `hands 真实路由已有试答 ${trialSummary.trial_packs} 包，不足 ${CAPABILITY_THRESHOLDS.min_trial_packs} 包`,
+          summary: `hands 真实路由已有去重试答 ${trialSummary.trial_packs} 包（${shortDetail || '未达标'}），不足每路 ${CAPABILITY_THRESHOLDS.min_trial_packs} 包`,
           metrics: {
             trial_packs: trialSummary.trial_packs,
             min_trial_packs: CAPABILITY_THRESHOLDS.min_trial_packs,
+            off_route_packs_ignored: trialSummary.off_route_packs_ignored,
+            duplicate_packs_skipped: trialSummary.duplicate_packs_skipped,
             routes: trialSummary.routes,
           },
-          recommendedAction:
-            '开拍前或首批试拍在真实路由补足 hands 至少 5 包试答并核验有效率 ≥ 90%，期间手部可见镜头先停批量放行',
+          recommendedAction: `开拍前或首批试拍在真实路由补足 hands 至少 5 个不重复试答包并核验有效率 ≥ 90%，期间${handsPauseLabels}先停批量放行`,
         });
       }
 
@@ -900,11 +1024,11 @@ function buildCapabilityBlock({
             categoryKey: 'hands',
             suite: 'hands',
             route: ur.route,
-            pauseShotTypes: ['hands_visible'],
+            pauseShotTypes: handsPauseShotTypes,
             affectedShots,
             summary: ur.reason || `hands 考卷在路由 ${ur.route} 上状态为 ${ur.status}`,
             metrics: { route: ur.route, status: ur.status, model_readback: ur.model_readback ?? null },
-            recommendedAction: '按管线要求重考 hands 考卷或调整验片路由，手部可见镜头先停放行',
+            recommendedAction: `按管线要求重考 hands 考卷或调整验片路由，${handsPauseLabels}先停放行`,
           });
         }
       }
@@ -918,7 +1042,7 @@ function buildCapabilityBlock({
       ok: !required || catRisks.length === 0,
       exam_status: reqInfo ? reqInfo.suite_status : (trust.suites?.hands?.status ?? null),
       affected_shots: affectedShots,
-      affected_shot_types: required ? ['hands_visible'] : [],
+      affected_shot_types: required ? handsPauseShotTypes : [],
       trial_packs: trialSummary.trial_packs,
       valid_packs: trialSummary.valid_packs,
       valid_rate: trialSummary.valid_rate,
@@ -944,6 +1068,8 @@ function buildCapabilityBlock({
       manifestSuite: manifest.suites?.[likenessSuite] || null,
       replayedSuites,
       explicitTrials: explicitByCategory.likeness,
+      expectedRoutes,
+      canaryHealthReadable,
     });
 
     const routeEntries = reqInfo?.routes || [];
@@ -1035,11 +1161,33 @@ function buildCapabilityBlock({
             low_hit_items: canarySummary.low_hit_items,
             paused_items: canarySummary.paused_items,
           },
-          recommendedAction: '先停人物脸部特写镜头（face_closeup）自动放行，主控复核停抽/低命中对照题，其余镜头照常开拍',
+          recommendedAction: '先停人物脸部特写镜头（face_closeup）自动放行，主控复核停抽/低命中对照题，其余非受影响镜头照常开拍',
+        });
+      } else if (canarySummary.total_shown === 0 || canarySummary.hit_rate === null) {
+        catRisks.push('CANARY_EVIDENCE_MISSING');
+        pushRiskAndDisposition({
+          code: 'CANARY_EVIDENCE_MISSING',
+          categoryKey: 'likeness',
+          suite: likenessSuite,
+          pauseShotTypes: ['face_closeup'],
+          affectedShots,
+          summary: `${likenessSuite} 缺少本片真实路由对照题命中观测，无法确认对照题命中率 ≥ 90%`,
+          metrics: {
+            canary_hit_rate: null,
+            total_shown: 0,
+            threshold: CAPABILITY_THRESHOLDS.canary_hit_rate,
+          },
+          recommendedAction: '先停人物脸部特写镜头（face_closeup）批量放行，在真实路由补足含 likeness 对照题的试答并确认命中率 ≥ 90%，其余非受影响镜头照常开拍',
         });
       }
 
-      if (trialSummary.trial_packs > 0 && trialSummary.valid_rate < CAPABILITY_THRESHOLDS.valid_rate) {
+      const lowValidRoutes = trialSummary.routes.filter(
+        (r) => r.trial_packs > 0 && r.valid_rate < CAPABILITY_THRESHOLDS.valid_rate,
+      );
+      if (
+        (trialSummary.trial_packs > 0 && trialSummary.valid_rate < CAPABILITY_THRESHOLDS.valid_rate) ||
+        lowValidRoutes.length > 0
+      ) {
         catRisks.push('TRIAL_VALID_RATE_LOW');
         pushRiskAndDisposition({
           code: 'TRIAL_VALID_RATE_LOW',
@@ -1059,7 +1207,9 @@ function buildCapabilityBlock({
         });
       }
 
-      if (trialSummary.trial_packs < CAPABILITY_THRESHOLDS.min_trial_packs) {
+      const shortRoutes = trialSummary.routes.filter((r) => r.trial_packs < CAPABILITY_THRESHOLDS.min_trial_packs);
+      if (trialSummary.trial_packs < CAPABILITY_THRESHOLDS.min_trial_packs || shortRoutes.length > 0) {
+        const shortDetail = shortRoutes.map((r) => `${r.route}=${r.trial_packs}包`).join('、');
         catRisks.push('TRIAL_PACKS_INSUFFICIENT');
         pushRiskAndDisposition({
           code: 'TRIAL_PACKS_INSUFFICIENT',
@@ -1067,14 +1217,16 @@ function buildCapabilityBlock({
           suite: likenessSuite,
           pauseShotTypes: ['face_closeup'],
           affectedShots,
-          summary: `${likenessSuite} 真实路由已有试答 ${trialSummary.trial_packs} 包，不足 ${CAPABILITY_THRESHOLDS.min_trial_packs} 包`,
+          summary: `${likenessSuite} 真实路由已有去重试答 ${trialSummary.trial_packs} 包（${shortDetail || '未达标'}），不足每路 ${CAPABILITY_THRESHOLDS.min_trial_packs} 包`,
           metrics: {
             trial_packs: trialSummary.trial_packs,
             min_trial_packs: CAPABILITY_THRESHOLDS.min_trial_packs,
+            off_route_packs_ignored: trialSummary.off_route_packs_ignored,
+            duplicate_packs_skipped: trialSummary.duplicate_packs_skipped,
             routes: trialSummary.routes,
           },
           recommendedAction:
-            '开拍前或首批试拍在真实路由补足 likeness 至少 5 包试答并核验有效率 ≥ 90%，期间特写镜头先停批量放行',
+            '开拍前或首批试拍在真实路由补足 likeness 至少 5 个不重复试答包并核验有效率 ≥ 90%，期间特写镜头先停批量放行',
         });
       }
     }
@@ -1267,14 +1419,43 @@ function buildCapabilityBlock({
     };
   }
 
-  const ok = Object.values(categories).every((c) => c.ok);
+  for (const err of readErrors) {
+    risks.push({
+      block: 'capability',
+      category: 'capability',
+      code: 'CAPABILITY_READ_ERROR',
+      suite: null,
+      affected_shot_types: [],
+      affected_shots: [],
+      summary: `读取片内能力证据失败（因存在管线阻断项，保留退出码 2）：${err.message}`,
+      metrics: {
+        error_code: err.code,
+        source: err.source,
+      },
+    });
+    pendingDispositions.push({
+      id: `capability:CAPABILITY_READ_ERROR:${err.code}`,
+      block: 'capability',
+      category: 'capability',
+      code: 'CAPABILITY_READ_ERROR',
+      suite: null,
+      pause_shot_types: [],
+      pause_shot_type_labels: [],
+      affected_shots: [],
+      reason: `读取片内能力证据失败：${err.message}`,
+      recommended_action: '先解决管线硬停阻断项，并修复损坏的片内试答/验片/对照题记录后重跑 ready',
+    });
+  }
+
+  const ok = readErrors.length === 0 && Object.values(categories).every((c) => c.ok);
   return {
     block: {
       ok,
-      status: ok ? 'ready' : 'risk',
+      status: readErrors.length > 0 ? 'read_error' : ok ? 'ready' : 'risk',
       thresholds: CAPABILITY_THRESHOLDS,
       trial_source: trialSourcePath,
       categories,
+      ...(readErrors.length > 0 ? { read_errors: readErrors } : {}),
     },
     risks,
     pendingDispositions,
@@ -1504,7 +1685,13 @@ function normalizeDrillEntry(raw, fallbackSource) {
   };
 }
 
-function buildApprovalCarryoverBlock({ filmDir, approvalOpts, env, carryoverReportPath }) {
+function buildApprovalCarryoverBlock({
+  filmDir,
+  approvalOpts,
+  env,
+  carryoverReportPath,
+  preserveBlockingFailure = false,
+}) {
   const filmJsonSha = sha256File(join(filmDir, 'film.json'));
 
   // 1) 当前片子在盘签批只读状态
@@ -1571,9 +1758,11 @@ function buildApprovalCarryoverBlock({ filmDir, approvalOpts, env, carryoverRepo
   }
 
   // 3) 读取签批承接演练报告（显式参数优先，否则片内 review/evidence/approval-carryover.json，再退回 rehearse 报告内嵌字段）
+  //    显式 --carryover-report 损坏始终退出 1；自动发现的片内文件在已存在管线阻断项时记诊断风险、保留退出码 2
   let reportObj = null;
   let reportSource = null;
   let reportSha = null;
+  let carryoverReadError = null;
 
   if (carryoverReportPath) {
     const resolvedPath = resolve(expandHome(carryoverReportPath, env));
@@ -1588,13 +1777,32 @@ function buildApprovalCarryoverBlock({ filmDir, approvalOpts, env, carryoverRepo
     const defaultPath = join(filmDir, 'review', 'evidence', 'approval-carryover.json');
     const st = lstatSync(defaultPath, { throwIfNoEntry: false });
     if (st) {
-      const raw = readPlainFileText(defaultPath, '签批承接演练报告', { required: true });
-      reportObj = parseJsonStrict(raw, '签批承接演练报告', defaultPath);
-      if (!reportObj || typeof reportObj !== 'object' || Array.isArray(reportObj)) {
-        throw new VsError(EXIT_CODES.ERROR, 'INVALID_CARRYOVER_REPORT', `签批承接演练报告须为 JSON 对象：${defaultPath}`);
+      const readAutoCarryover = () => {
+        const raw = readPlainFileText(defaultPath, '签批承接演练报告', { required: true });
+        const parsed = parseJsonStrict(raw, '签批承接演练报告', defaultPath);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new VsError(EXIT_CODES.ERROR, 'INVALID_CARRYOVER_REPORT', `签批承接演练报告须为 JSON 对象：${defaultPath}`);
+        }
+        return parsed;
+      };
+      if (preserveBlockingFailure) {
+        try {
+          reportObj = readAutoCarryover();
+          reportSource = defaultPath;
+          reportSha = sha256File(defaultPath);
+        } catch (error) {
+          carryoverReadError = {
+            code: error.ruleCode || 'CARRYOVER_REPORT_UNREADABLE',
+            message: error instanceof Error ? error.message : String(error),
+            source: defaultPath,
+          };
+          reportSource = defaultPath;
+        }
+      } else {
+        reportObj = readAutoCarryover();
+        reportSource = defaultPath;
+        reportSha = sha256File(defaultPath);
       }
-      reportSource = defaultPath;
-      reportSha = sha256File(defaultPath);
     } else if (rehearseReportObj && typeof rehearseReportObj.approval_carryover === 'object') {
       reportObj = rehearseReportObj.approval_carryover;
       reportSource = rehearseSummary?.report_path || 'rehearse_report';
@@ -1606,24 +1814,33 @@ function buildApprovalCarryoverBlock({ filmDir, approvalOpts, env, carryoverRepo
   const adoptDrill = normalizeDrillEntry(drillsRaw?.adopt_character_ref, reportSource);
   const upgradeDrill = normalizeDrillEntry(drillsRaw?.single_shot_upgrade, reportSource);
 
-  const reportFilmSha =
+  const rawReportFilmSha =
     typeof reportObj?.film_json_sha256 === 'string' && reportObj.film_json_sha256.trim()
       ? reportObj.film_json_sha256.trim().toLowerCase()
       : null;
-  const stale = Boolean(reportFilmSha && reportFilmSha !== filmJsonSha);
+  const reportFilmSha = rawReportFilmSha && SHA256_HEX_RE.test(rawReportFilmSha) ? rawReportFilmSha : null;
+  const missingFingerprint = Boolean(reportObj && !reportFilmSha);
+  const stale = Boolean(reportObj && reportFilmSha && reportFilmSha !== filmJsonSha);
+  const fingerprintBound = Boolean(reportObj && reportFilmSha && reportFilmSha === filmJsonSha);
 
   const adoptPassed =
     adoptDrill.status === 'passed' && adoptDrill.g0_verified === true && adoptDrill.egress_verified === true;
   const upgradePassed =
     upgradeDrill.status === 'passed' && upgradeDrill.g0_verified === true && upgradeDrill.egress_verified === true;
-  const ok = !stale && adoptPassed && upgradePassed;
+  const ok = Boolean(!carryoverReadError && reportObj && fingerprintBound && !stale && adoptPassed && upgradePassed);
 
   const risks = [];
   const pendingDispositions = [];
   if (!ok) {
     let code;
     let summary;
-    if (stale) {
+    if (carryoverReadError) {
+      code = 'APPROVAL_CARRYOVER_READ_ERROR';
+      summary = `读取片内签批承接演练报告失败（因存在管线阻断项，保留退出码 2）：${carryoverReadError.message}`;
+    } else if (missingFingerprint) {
+      code = 'APPROVAL_CARRYOVER_UNBOUND';
+      summary = '签批承接演练报告缺少有效的 film_json_sha256 指纹绑定，无法确认属于当前片子版本，需重演并写入指纹';
+    } else if (stale) {
       code = 'APPROVAL_CARRYOVER_STALE';
       summary = `签批承接演练报告的 film.json 指纹（${reportFilmSha}）与当前片子（${filmJsonSha}）不一致，需重演`;
     } else if (adoptDrill.status === 'failed' || upgradeDrill.status === 'failed' || (reportObj && (!adoptPassed || !upgradePassed))) {
@@ -1647,9 +1864,11 @@ function buildApprovalCarryoverBlock({ filmDir, approvalOpts, env, carryoverRepo
       summary,
       metrics: {
         stale,
+        fingerprint_bound: fingerprintBound,
         adopt_character_ref: adoptDrill,
         single_shot_upgrade: upgradeDrill,
         report_source: reportSource,
+        ...(carryoverReadError ? { read_error: carryoverReadError } : {}),
       },
     });
     pendingDispositions.push({
@@ -1662,19 +1881,32 @@ function buildApprovalCarryoverBlock({ filmDir, approvalOpts, env, carryoverRepo
       pause_shot_type_labels: [],
       affected_shots: [],
       reason: summary,
-      recommended_action:
-        '在隔离快照上演练「补登参考图」与「单镜升版」各一次，确认 g0 与外传签批仍能验签并归档报告；不拦签开拍',
+      recommended_action: carryoverReadError
+        ? '先解决管线硬停阻断项，并修复损坏的 review/evidence/approval-carryover.json 后重跑 ready'
+        : '在隔离快照上演练「补登参考图」与「单镜升版」各一次，确认 g0 与外传签批仍能验签并归档带 film_json_sha256 的报告；不拦签开拍',
     });
   }
 
   return {
     block: {
       ok,
-      status: ok ? 'ready' : stale ? 'stale' : reportObj ? 'risk' : 'not_run',
+      status: ok
+        ? 'ready'
+        : carryoverReadError
+          ? 'read_error'
+          : missingFingerprint
+            ? 'unbound'
+            : stale
+              ? 'stale'
+              : reportObj
+                ? 'risk'
+                : 'not_run',
       report_source: reportSource,
       report_sha256: reportSha,
       film_json_sha256: filmJsonSha,
+      fingerprint_bound: fingerprintBound,
       stale,
+      ...(carryoverReadError ? { read_error: carryoverReadError } : {}),
       drills: {
         adopt_character_ref: adoptDrill,
         single_shot_upgrade: upgradeDrill,
@@ -1948,8 +2180,29 @@ export function checkReadiness(
     }
   }
 
+  // 先汇总管线硬停项：若已存在管线阻断项（如 pre_budget 超限），后续自动发现的能力证据读取失败
+  // 记为诊断风险并保留退出码 2，避免退出 1 覆盖硬停阻断；显式 CLI 参数错误仍退出 1。
+  const issues = [
+    ...faceIssues.map((item) => ({ category: 'face_references', ...item })),
+    ...examIssues.map((item) => ({ category: 'exams', ...item })),
+    ...(budgetIssue ? [{ category: 'pre_budget', ...budgetIssue }] : []),
+  ];
+  const hasBlockingIssues = issues.length > 0;
+
   // 6. 新增三块只读能力检查：能力试答与对照题体检、代表性样片清单、签批承接演练
-  const qcScan = scanFilmQcDataReadOnly(dir, resolvedLibDir, film, shots);
+  let qcScan;
+  let qcScanReadError = null;
+  if (hasBlockingIssues) {
+    try {
+      qcScan = scanFilmQcDataReadOnly(dir, resolvedLibDir, film, shots);
+    } catch (error) {
+      qcScanReadError = error;
+      qcScan = emptyQcScan();
+    }
+  } else {
+    qcScan = scanFilmQcDataReadOnly(dir, resolvedLibDir, film, shots);
+  }
+
   const capabilityRes = buildCapabilityBlock({
     filmDir: dir,
     libDir: resolvedLibDir,
@@ -1964,28 +2217,89 @@ export function checkReadiness(
     configPath,
     trialsPath,
     qcScan,
+    preserveBlockingFailure: hasBlockingIssues,
+    qcScanReadError,
   });
-  const samplesRes = buildRepresentativeSamplesBlock({
-    filmDir: dir,
-    film,
-    shots,
-    libDir: resolvedLibDir,
-    env,
-    configPath,
-    sampleShotQc: qcScan.sampleShotQc,
-  });
+
+  let samplesRes;
+  if (hasBlockingIssues) {
+    try {
+      samplesRes = buildRepresentativeSamplesBlock({
+        filmDir: dir,
+        film,
+        shots,
+        libDir: resolvedLibDir,
+        env,
+        configPath,
+        sampleShotQc: qcScan.sampleShotQc,
+      });
+    } catch (error) {
+      const errInfo = {
+        code: error.ruleCode || 'PLAN_UNREADABLE',
+        message: error instanceof Error ? error.message : String(error),
+      };
+      samplesRes = {
+        block: {
+          ok: false,
+          status: 'read_error',
+          source: 'plan',
+          weights_version: null,
+          sample_shots: [],
+          high_risk_shot_types: [],
+          high_risk_categories: [],
+          completed_count: 0,
+          total_count: 0,
+          items: [],
+          read_error: errInfo,
+        },
+        risks: [
+          {
+            block: 'representative_samples',
+            category: 'representative_samples',
+            code: 'REPRESENTATIVE_SAMPLES_READ_ERROR',
+            suite: null,
+            affected_shot_types: [],
+            affected_shots: [],
+            summary: `生成代表性样片清单失败（因存在管线阻断项，保留退出码 2）：${errInfo.message}`,
+            metrics: { error_code: errInfo.code },
+          },
+        ],
+        pendingDispositions: [
+          {
+            id: 'representative_samples:REPRESENTATIVE_SAMPLES_READ_ERROR',
+            block: 'representative_samples',
+            category: 'representative_samples',
+            code: 'REPRESENTATIVE_SAMPLES_READ_ERROR',
+            suite: null,
+            pause_shot_types: [],
+            pause_shot_type_labels: [],
+            affected_shots: [],
+            reason: `生成代表性样片清单失败：${errInfo.message}`,
+            recommended_action: '先解决管线硬停阻断项，并修复 plan 读取失败原因后重跑 ready',
+          },
+        ],
+      };
+    }
+  } else {
+    samplesRes = buildRepresentativeSamplesBlock({
+      filmDir: dir,
+      film,
+      shots,
+      libDir: resolvedLibDir,
+      env,
+      configPath,
+      sampleShotQc: qcScan.sampleShotQc,
+    });
+  }
+
   const carryoverRes = buildApprovalCarryoverBlock({
     filmDir: dir,
     approvalOpts,
     env,
     carryoverReportPath,
+    preserveBlockingFailure: hasBlockingIssues,
   });
 
-  const issues = [
-    ...faceIssues.map((item) => ({ category: 'face_references', ...item })),
-    ...examIssues.map((item) => ({ category: 'exams', ...item })),
-    ...(budgetIssue ? [{ category: 'pre_budget', ...budgetIssue }] : []),
-  ];
   const risks = [
     ...capabilityRes.risks,
     ...samplesRes.risks,
