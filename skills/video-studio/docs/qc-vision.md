@@ -179,11 +179,11 @@ node scripts/vs.mjs qc dispose \
 - **只认主控与不放行红线**：
   - 只认 `film.json` 登记的 `director_session`（且在 `workers.jsonl` 中不是制作/验片等非主控角色）；制作会话或其他会话一律拒绝。
   - 选值不在「真缺陷 / 设计动作 / 观察项」内、缺少合法依据帧号（含负数、非整数或越出素材帧数范围）或缺少说明一律拒绝。
-  - 以下红线场景一律拒登且重算后仍不放行：缺 `program.json`、双端先出包未重核参考图、出包后 `program.json` 指纹变化，以及 `flash`、`jump`、`cut`、`spike`、`av`、`spec`、`grain` 等非 `event` 程序缺陷。
+  - 以下红线场景一律拒登且重算后仍不放行：缺 `program.json`、单端出包后才补程序报告且未重新出包、双端先出包未重核参考图、出包后 `program.json` 指纹变化，以及 `flash`、`jump`、`cut`、`spike`、`av`、`spec`、`grain` 等非 `event` 程序缺陷。
   - 同时存在的 `hands`、`dialogue`、`same_verifier`、`route_drift`、`vision_report`、`canary`、`likeness-*` 等其他待人工项不会被程序提示处置连带解除。
 - **24 小时超期查询与对账叫醒**：
   - 每条待处置程序提示记录 `detected_at` 与 24 小时后的 `due_at`（同包重算不重置计时）；未满 24 小时不报超期，满 24 小时未处置由 `qc prompts --overdue` 查出。
-  - 即使报告已因其他缺陷判为 `fail`，仍可查到未处置的程序提示。相同镜头、类型和端点出现新一轮报告时，旧提醒自动结项。重算旧报告不会重开提醒。
+  - 即使报告已因其他缺陷判为 `fail`，仍可查到未处置的程序提示。相同镜头、类型和端点的新一轮报告有正式结论后，旧提醒自动结项。待收卷或无效答卷不取代旧待办，同一包重新收卷沿用最初的到期时间。重算旧报告不会重开提醒。
   - 片子登记了 `director_session` 时，合成 `needs_human: ["program"]` 报告自动通过 `next.jsonl` 写一条 24 小时主控到期提醒（`vs-reconcile` 在 24 小时后按 `next_step_due` 命中主控叫醒）；该包全部程序提示处置完成后自动将对应 `next.jsonl` 条目标记 `done` 结项，不再触发。
 
 ## 旧片验片约定（`qc/policy.json`，#530）

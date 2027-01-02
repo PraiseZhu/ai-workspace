@@ -3708,6 +3708,11 @@ export function synthesizeReport({
     if (registering && selfQcMode && latest && !latest.valid && existsSync(reportPath)) {
       return { path: reportPath, report: data };
     }
+    // 同包重新收卷期间仍保留原提示的时限，不改变答卷的实际结论。
+    if (isInterimReport(data) && prevReport?.pack_id === data.pack_id &&
+        prevReport?.program_prompts?.resolved === false) {
+      data.program_prompts = prevReport.program_prompts;
+    }
     const json = JSON.stringify(data, null, 2) + '\n';
     if (!voided) {
       writeFileSync(reportPath, json, 'utf8');
@@ -4252,8 +4257,8 @@ export function synthesizeReport({
     !hasNonEventProgramDefect(program.data) &&
     !programVisionResolved
   ) {
-    if (k.program_sha256 && sha256File(program.path) !== k.program_sha256) {
-      needsHuman.push({ item: 'program', label: '待你看', reason: '出包后程序检查报告发生变化', crops: cropsFor(k, k.pack_dir) });
+    if (!k.program_sha256 || sha256File(program.path) !== k.program_sha256) {
+      needsHuman.push({ item: 'program', label: '待你看', reason: '程序检查报告未绑定或出包后发生变化，须重新出包', crops: cropsFor(k, k.pack_dir) });
     } else {
       programPromptEval = evaluateProgramPromptsForReport({
         filmDir: dir,
@@ -5465,7 +5470,10 @@ function evaluateProgramPromptEligibility({ program, key, shot }) {
     return { eligible: false, code: 'PROGRAM_DUAL_END_UNVERIFIED', reason: '双端镜头先出包后须用程序报告重新核对参考图，禁止通过程序提示处置放行' };
   }
   const currentProgramSha = sha256File(program.path).toLowerCase();
-  if (key?.program_sha256 && currentProgramSha !== String(key.program_sha256).toLowerCase()) {
+  if (!key?.program_sha256) {
+    return { eligible: false, code: 'PROGRAM_UNBOUND', reason: '出包时未绑定程序检查报告，须重新出包后再处置' };
+  }
+  if (currentProgramSha !== String(key.program_sha256).toLowerCase()) {
     return { eligible: false, code: 'PROGRAM_CHANGED', reason: '出包后 program.json 指纹已变化，须重新出包核对，禁止通过程序提示处置放行' };
   }
   if (hasNonEventProgramDefect(program.data)) {
@@ -5533,6 +5541,11 @@ function programPromptNextStepVersion(shotId, attempt, packId) {
   return `qc-${shotId}-v${Number(attempt)}-${packId}`;
 }
 
+function isInterimReport(report) {
+  // 连续无效答卷会转交人工处理，但仍未产生可取代程序待办的有效结论。
+  return report.valid === false || report.result === 'pending' || report.result === 'invalid';
+}
+
 function* programReports(qcRoot, sid, attempt) {
   const shotQcDir = join(qcRoot, sid);
   if (!existsSync(shotQcDir)) return;
@@ -5563,6 +5576,8 @@ function* programReports(qcRoot, sid, attempt) {
       continue;
     }
     if (!rep || typeof rep !== 'object') continue;
+    // 新尝试尚无结论时，沿用此前有效报告。原包重新收卷时只沿用其待办。
+    if (isInterimReport(rep) && rep.program_prompts?.resolved !== false) continue;
     const slotKey = `${rep.kind || 'keyframe'}|${rep.endpoint || ''}`;
     yield { sid, att, rep, slotKey };
   }
@@ -5570,7 +5585,7 @@ function* programReports(qcRoot, sid, attempt) {
 
 // 报告落盘后才同步提醒。与 prompts 共用版本顺序，同镜头的其他端点互不影响。
 function reconcileProgramReminders(dir, film, report) {
-  if (!film.director_session) return;
+  if (!film.director_session || isInterimReport(report)) return;
   const { shot, attempt, pack_id: packId, program_prompts: prompts } = report;
   const prefix = `qc-${shot}-v`;
   const open = listNextSteps(dir).filter(s => s.step === PROGRAM_PROMPT_NEXT_STEP_NAME && s.version.startsWith(prefix));
@@ -6024,8 +6039,10 @@ export function listPendingProgramPrompts(
     const latestBySlot = new Map();
     for (const entry of programReports(qcRoot, sid, attempt)) latestBySlot.set(entry.slotKey, entry);
     for (const entry of latestBySlot.values()) {
-      if (!['needs_human', 'fail'].includes(entry.rep?.result)) continue;
-      if (!Array.isArray(entry.rep.needs_human) || !entry.rep.needs_human.includes('program')) continue;
+      if (!isInterimReport(entry.rep)) {
+        if (!['needs_human', 'fail'].includes(entry.rep.result)) continue;
+        if (!Array.isArray(entry.rep.needs_human) || !entry.rep.needs_human.includes('program')) continue;
+      }
       candidates.push(entry);
     }
   }
@@ -6044,7 +6061,7 @@ export function listPendingProgramPrompts(
       pack_id: rep.pack_id,
       kind: rep.kind || 'video',
       endpoint: rep.endpoint || null,
-      program_sha256: null,
+      program_sha256: rep.program_prompts?.program_sha256 ?? null,
       program_questions: [],
       question_ids: [],
       items: [],
