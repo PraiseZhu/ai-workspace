@@ -1093,3 +1093,40 @@ test('default throughput counts UTC production dates independently of event impo
     tmp.cleanup();
   }
 });
+
+test('interim QC reports preserve pending program prompts until a definitive result', () => {
+  const tmp = createTempEnv('vs-metrics-interim-');
+  try {
+    const filmDir = join(tmp.root, 'film');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
+    const shot = 'S06';
+    const detected_at = '2026-12-30T12:00:00Z';
+    const due_at = '2026-12-31T12:00:00Z';
+    const program_prompts = { resolved: false, detected_at, due_at, prompts: [{ prompt_id: 'event:1-2', status: 'pending' }] };
+    function report(attempt, fields) {
+      const dir = join(filmDir, 'qc', shot, 'v' + attempt);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'report.json'), JSON.stringify({
+        schema: 1, shot, attempt, pack_id: 'pack-' + attempt, kind: 'video', stage: 'final',
+        recorded_at: '2026-12-31T10:00:00Z', ...fields,
+      }));
+    }
+    function measure() {
+      const res = runVs(['metrics', '--film', filmDir, '--since', detected_at, '--until', due_at, '--json'], tmp.env);
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+      return JSON.parse(res.stdout).program_prompt_pending.items.map(item =>
+        [item.attempt, item.pending_hours, item.over_24h]);
+    }
+    report(1, { result: 'needs_human', needs_human: ['program'], recorded_at: detected_at, program_prompts });
+    for (const fields of [{ result: 'invalid' }, { result: 'pending' }, { valid: false, result: 'needs_human' }]) {
+      report(2, fields);
+      assert.deepEqual(measure(), [[1, 24, true]]);
+    }
+    report(1, { valid: false, result: 'invalid', program_prompts });
+    assert.deepEqual(measure(), [[1, 24, true]]);
+    report(2, { valid: true, result: 'pass' });
+    assert.deepEqual(measure(), []);
+  } finally {
+    tmp.cleanup();
+  }
+});

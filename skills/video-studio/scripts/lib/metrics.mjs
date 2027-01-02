@@ -728,12 +728,15 @@ function computeBaselineMetrics({
   };
 
   // 4) 程序提示挂起时长（每个 (shot, kind, endpoint) 窗口内最新报告仍待处置）
+  // Match qc-vision programReports: a recheck can carry the original prompt deadline.
+  const isInterim = (r) => r.valid === false || r.result === 'pending' || r.result === 'invalid';
   const latestBySlot = new Map();
   for (const att of qcAttempts) {
     const r = att.report;
     if (!r) continue;
     const rms = tryParseIsoMs(r.recorded_at);
     if (!inWindowMs(rms)) continue;
+    if (isInterim(r) && r.program_prompts?.resolved !== false) continue;
     const slotKey = `${att.shotId}|${r.kind || 'keyframe'}|${r.endpoint || ''}`;
     const prev = latestBySlot.get(slotKey);
     if (!prev || att.attempt > prev.attempt) {
@@ -758,8 +761,10 @@ function computeBaselineMetrics({
   const programPromptItems = [];
   for (const att of latestBySlot.values()) {
     const r = att.report;
-    if (!['needs_human', 'fail'].includes(r.result)) continue;
-    if (!Array.isArray(r.needs_human) || !r.needs_human.includes('program')) continue;
+    if (!isInterim(r)) {
+      if (!['needs_human', 'fail'].includes(r.result)) continue;
+      if (!Array.isArray(r.needs_human) || !r.needs_human.includes('program')) continue;
+    }
     if (r.program_prompts_resolved === true || r.program_prompts?.resolved === true) continue;
 
     const exactDisp =
