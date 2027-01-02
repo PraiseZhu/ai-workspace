@@ -72,8 +72,8 @@ function linkedTo(result, ref) {
   return String(result.pr_status).split(';').some(line => line.trim().split(/\s+/)[1]?.toLowerCase() === ref.toLowerCase())
 }
 
-function exactRoute(a, b) {
-  return ['harness', 'model', 'provider_id', 'effort'].every(key =>
+function exactRoute(a, b, fourth = 'effort') {
+  return ['harness', 'model', 'provider_id', fourth].every(key =>
     typeof a?.[key] === 'string' && a[key].trim() && a[key] === b?.[key])
 }
 
@@ -88,8 +88,10 @@ function authorEvidence(db, lead, latest, ref, raw, authors, parseResult) {
     if (position < latest.position && exactRoute(supplied, result.current_route)) {
       return { writer: result.current_route, origin: '历史回执 ' + time }
     }
-    if (exactRoute(supplied, result.last_route_change?.from)) {
-      return { writer: result.last_route_change.from, origin: '换引擎记录' }
+    // 宿主的切换端点带供应设备，不带档位。只登记端点能证明的字段。
+    const from = result.last_route_change?.from
+    if (exactRoute(supplied, from, 'provider_device_id') && (!('effort' in from) || exactRoute(supplied, from))) {
+      return { writer: from, origin: 'effort' in from ? '换引擎记录' : '换引擎记录（宿主未提供档位）', endpoint: true }
     }
   }
   throw new Error('会话回执与宿主实际来源不符，找不到旧作者的宿主记录')
@@ -117,13 +119,14 @@ export function verifySource(db, worker, receipts, route, after, parseResult) {
     throw new Error(role + ' 回执阶段未完成')
   }
   const actual = actor.current_route
-  const { writer, origin } = authorEvidence(db, lead, latest, ref, receipts['author-digest'], receipts.authors, parseResult)
+  const { writer, origin, endpoint } = authorEvidence(db, lead, latest, ref, receipts['author-digest'], receipts.authors, parseResult)
   for (const [key, result] of [['author', { session_id: authorId, current_route: writer }], [role, actor]]) {
     const raw = receipts[key + '-digest']
     if (key === 'tester' && !raw) continue
     const claimed = digestRoute(raw, key, result.session_id)
     const observed = seat(result.current_route)
     const supplied = JSON.parse(raw).current_route
+    if (key === 'author' && endpoint) continue // 上面已逐项核对宿主端点
     if (claimed.model !== observed.model || claimed.harness !== observed.harness ||
         ['provider_id', 'effort'].some(field => field in supplied && supplied[field] !== result.current_route[field])) {
       throw new Error('会话回执与宿主实际来源不符，切模后请重新核对')
@@ -148,7 +151,7 @@ export function verifySource(db, worker, receipts, route, after, parseResult) {
   }
   const config = JSON.parse(readFileSync(new URL('../../../sync/model-groups.routes.json', import.meta.url), 'utf8'))
   verifyRoutedCandidate(actual, route, config)
-  return { origin, identity: [lead, controller, authorId, writer.harness, writer.model, writer.provider_id, writer.effort,
+  return { origin, identity: [lead, controller, authorId, writer.harness, writer.model, writer.provider_id, writer.effort, writer.provider_device_id,
     actorId, actual.harness, actual.model, actual.provider_id, actual.effort, group] }
 }
 

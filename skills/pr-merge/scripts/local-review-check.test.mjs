@@ -374,6 +374,12 @@ function fixture(t, {
   }
   digest(remote ? remoteId : 'review', reviewerDispatch?.model_group ?? 'praise-review-agy', actualReview)
   digest('test', testerDispatch?.initial_task?.includes('praise-handtest') ? 'praise-handtest' : 'praise-e2e', actualTest)
+  // 回执新鲜度按消息行号判断。旧引擎的请求和结果都早于审测报告。
+  if (previousAuthor) db.exec(`
+    UPDATE messages SET rowid=rowid+100;
+    UPDATE messages SET rowid=CASE role WHEN 'tool_use' THEN 1 ELSE 2 END, created_at=0
+      WHERE tool_use_id='previous';
+  `)
   if (afterDigest) db.exec(afterDigest)
   db.close()
   const before = readFileSync(file)
@@ -815,7 +821,7 @@ test('#1149 同会话旧作者查历史，当前作者查交卷后最新回执',
   assert.equal((await api.invoke()).conclusion, 'success')
   const summary = api.writes[0].body.output.summary
   assert.match(summary, /作者 #1.*最新回执/)
-  assert.match(summary, /作者 #2.*历史回执.*200/)
+  assert.match(summary, /作者 #2.*历史回执.*0/)
 })
 
 test('#1149 只认宿主当前 PR 的成功记录，旧路由四项必须完全一致', async t => {
@@ -838,7 +844,8 @@ test('#1149 不得漏传当前作者或退回交卷前的旧回执', async t => 
   const settings = switchedAuthor()
   for (const [patch, reason] of [
     [{ actualAuthor: { ...settings.authorRoute, effort: 'high' } }, /缺少当前引擎/],
-    [{ afterDigest: "DELETE FROM messages WHERE tool_use_id='author'" }, /缺少当前引擎|不符/],
+    [{ afterDigest: "DELETE FROM messages WHERE tool_use_id='author'" }, /宿主回执/],
+    [{ afterDigest: "UPDATE messages SET rowid=CASE role WHEN 'tool_use' THEN 3 ELSE 4 END, created_at=0 WHERE tool_use_id='author'" }, /宿主回执/],
     [{ afterDigest: "UPDATE messages SET content='{}' WHERE tool_use_id='author' AND role='tool_result'" }, /宿主回执/],
   ]) {
     const api = writer(t, { ...settings, ...patch })
@@ -848,12 +855,21 @@ test('#1149 不得漏传当前作者或退回交卷前的旧回执', async t => 
 })
 
 test('#1149 最新宿主回执自带的换引擎记录可核对旧作者', async t => {
-  const settings = switchedAuthor()
-  const api = writer(t, { ...settings, previousAuthor: null,
-    afterDigest: `UPDATE messages SET content=json_set(content,'$.last_route_change.from',json('${JSON.stringify(settings.previousAuthor)}'))
-      WHERE tool_use_id='author' AND role='tool_result'` })
-  assert.equal((await api.invoke()).conclusion, 'success')
-  assert.match(api.writes[0].body.output.summary, /作者 #2.*换引擎记录/)
+  const from = { harness: 'acp', model: 'gemini-4-neon', provider_id: 'fixture', provider_device_id: 'local' }
+  const settings = { ...switchedAuthor(), previousAuthor: null,
+    afterDigest: `UPDATE messages SET content=json_set(content,'$.last_route_change.from',json('${JSON.stringify(from)}'))
+      WHERE tool_use_id='author' AND role='tool_result'` }
+  const withRoute = current_route => writer(t, { ...settings, extraAuthors: [{ session_id: 'author', current_route }] })
+  for (const supplied of [from, { ...from, effort: 'xhigh' }]) {
+    const api = withRoute(supplied)
+    assert.equal((await api.invoke()).conclusion, 'success')
+    assert.match(api.writes[0].body.output.summary, /作者 #2.*换引擎记录.*未提供档位/)
+  }
+  for (const key of Object.keys(from)) {
+    const api = withRoute({ ...from, [key]: 'other' })
+    await assert.rejects(api.invoke(), /宿主实际来源不符|未走智能路由|真实模型/)
+    assert.deepEqual(api.writes, [])
+  }
 })
 
 test('#1149 独立性冲突点名同会话的旧作者', async t => {
