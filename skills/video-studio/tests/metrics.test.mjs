@@ -217,7 +217,7 @@ test('SC1 synthetic film computes all new baseline metrics accurately while keep
           reasons: ['CANARY_MISSED'],
           canary: 'missed',
           route: 'video-qc',
-          crew: { qc: { session_id: 'sess-1' } },
+          verifier_session: 'fixture::sess-1',
           recorded_at: '2026-12-30T01:30:00Z',
         }),
         // Re-record of exact same paper/session -> must be deduplicated from first-invalid count!
@@ -1071,7 +1071,7 @@ test('default throughput counts UTC production dates independently of event impo
       const dir = join(filmDir, 'qc', shot, 'v1');
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, 'report.json'), JSON.stringify({
-        schema: 1, shot, attempt: 1, kind: 'video', stage: 'final', result: 'pass', recorded_at, defects: [],
+        schema: 1, shot, attempt: 1, kind: 'video', ...(shot === 'S06' ? {} : { stage: 'final' }), result: 'pass', recorded_at, defects: [],
       }));
     }
     function throughput(...args) {

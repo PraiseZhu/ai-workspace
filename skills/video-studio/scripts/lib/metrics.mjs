@@ -2,6 +2,7 @@ import { quarantinedOrders } from './quarantine.mjs';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { effectiveOrders, readOrderHistory } from './audit.mjs';
+import { normalizeSessionRef } from './dispatch.mjs';
 import { readFilm, readPauses, readShots } from './film.mjs';
 import { UNKNOWN_ACCEPTANCE_MS } from './orders.mjs';
 import { EXIT_CODES, VsError } from './paths.mjs';
@@ -580,7 +581,7 @@ function computeBaselineMetrics({
   const videoFinalPasses = qcAttempts
     .filter((att) => {
       const r = att.report;
-      if (!r || r.kind !== 'video' || r.stage !== 'final' || r.result !== 'pass') return false;
+      if (!r || r.kind !== 'video' || (r.stage ?? 'final') !== 'final' || r.result !== 'pass') return false;
       const rms = tryParseIsoMs(r.recorded_at);
       return inWindowMs(rms);
     })
@@ -660,6 +661,7 @@ function computeBaselineMetrics({
   for (const att of qcAttempts) {
     for (const entry of collectVisionEntriesForAttempt(att)) {
       if (inWindowMs(entry.recorded_ms)) {
+        entry.verifier_session = normalizeSessionRef(entry.verifier_session);
         allVisionEntries.push(entry);
       }
     }
