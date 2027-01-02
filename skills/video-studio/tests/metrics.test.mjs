@@ -613,6 +613,16 @@ test('SC1 synthetic film computes all new baseline metrics accurately while keep
     assert.deepEqual(m.baseline.passed.by_day, { '2026-12-30': 10, '2026-12-31': 6 });
     assert.equal(m.baseline.shot_start_to_pass_hours.median, 8);
 
+    // Move the lower bound past S01's first order, but before its final pass.
+    const later = runVs(['metrics', '--film', filmDir, '--lib', libDir, '--since', '2026-12-30T03:00Z',
+      '--until', '2027-01-01T00:00Z', '--json'], tmp.env);
+    assert.equal(later.status, 0, later.stderr || later.stdout);
+    const laterBaseline = JSON.parse(later.stdout).baseline;
+    const elapsed = laterBaseline.shot_start_to_pass_hours;
+    assert.equal(elapsed.rows.find((row) => row.shot === 'S01').hours, 6);
+    assert.equal(elapsed.median, 8);
+    assert.equal(laterBaseline.events.user_nudges_per_passed_sec, null);
+
     // qc_first_invalid_rate: 8 distinct first papers (5 valid, 3 invalid: 1 canary_only, 1 format_only, 1 both) -> 3/8 = 0.375
     assert.equal(m.qc_first_invalid_rate, 0.375);
     assert.equal(m.baseline.qc_first_invalid.total_first, 8);
@@ -662,6 +672,7 @@ test('SC1 synthetic film computes all new baseline metrics accurately while keep
     assert.equal(m.baseline.events.lead_interventions, 4);
     assert.equal(m.baseline.events.turns_per_passed_sec, 2);
     assert.equal(m.baseline.events.wakes_per_passed_sec, 0.63);
+    assert.equal(m.baseline.events.user_nudges_per_passed_sec, 0.19);
     assert.equal(m.baseline.events.lead_interventions_per_passed_sec, 0.25);
 
     // Also verify plain text output succeeds and includes new metrics
@@ -685,6 +696,7 @@ test('SC1 synthetic film computes all new baseline metrics accurately while keep
     assert.match(textRes.stdout, /passed_sec_per_day=8/);
     assert.match(textRes.stdout, /qc_first_invalid_rate=37\.50%/);
     assert.match(textRes.stdout, /events turns=32 wakes=10 user_nudges=3 lead_interventions=4/);
+    assert.match(textRes.stdout, /user_nudges_per_passed_sec=0\.19/);
   } finally {
     tmp.cleanup();
   }
@@ -852,6 +864,7 @@ test('SC2 supports both legacy text-based and new choice-based answer formats an
     assert.equal(m.qc_sessions_per_shot.median, 2);
     assert.equal(m.baseline.events.turns, 3);
     assert.equal(m.baseline.events.wakes, 2);
+    assert.equal(m.baseline.events.user_nudges_per_passed_sec, null);
 
     // Per-file SHA-256 of film directory must be byte-for-byte identical
     const afterManifest = snapshotDirHashes(filmDir);

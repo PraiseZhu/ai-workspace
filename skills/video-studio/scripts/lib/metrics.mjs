@@ -645,7 +645,7 @@ function computeBaselineMetrics({
       if (o.type !== 'order' && o.type !== 'render' && o.source !== 'render') continue;
       const t = tryParseIsoMs(o.created_at || o.rendered_at || o.recorded_at || o.at);
       if (t === null) continue;
-      if (sinceMs !== null && t < sinceMs) continue;
+      // The window selects passes. Their first order or render may predate it.
       if (passMs !== null && t > passMs) continue;
       if (startMs === null || t < startMs) startMs = t;
     }
@@ -898,6 +898,7 @@ function computeBaselineMetrics({
       lead_interventions: null,
       turns_per_passed_sec: null,
       wakes_per_passed_sec: null,
+      user_nudges_per_passed_sec: null,
       lead_interventions_per_passed_sec: null,
     };
   } else {
@@ -937,6 +938,7 @@ function computeBaselineMetrics({
       lead_interventions: leadInterventions,
       turns_per_passed_sec: totalPassedSecRaw > 0 ? roundTo(turns / totalPassedSecRaw, 2) : null,
       wakes_per_passed_sec: totalPassedSecRaw > 0 ? roundTo(wakes / totalPassedSecRaw, 2) : null,
+      user_nudges_per_passed_sec: totalPassedSecRaw > 0 ? roundTo(userNudges / totalPassedSecRaw, 2) : null,
       lead_interventions_per_passed_sec:
         totalPassedSecRaw > 0 ? roundTo(leadInterventions / totalPassedSecRaw, 2) : null,
     };

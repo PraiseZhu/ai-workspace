@@ -73,6 +73,8 @@ export async function run(argv, ctx = {}) {
     if (ev?.provided) {
       lines.push(
         `  events turns=${ev.turns} wakes=${ev.wakes} user_nudges=${ev.user_nudges} lead_interventions=${ev.lead_interventions}`,
+        `  turns_per_passed_sec=${ev.turns_per_passed_sec ?? 'N/A'} wakes_per_passed_sec=${ev.wakes_per_passed_sec ?? 'N/A'}` +
+          ` user_nudges_per_passed_sec=${ev.user_nudges_per_passed_sec ?? 'N/A'} lead_interventions_per_passed_sec=${ev.lead_interventions_per_passed_sec ?? 'N/A'}`,
       );
     }
     process.stdout.write(`${lines.join('\n')}\n`);
