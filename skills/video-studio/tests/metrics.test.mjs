@@ -258,7 +258,7 @@ test('SC1 synthetic film computes all new baseline metrics accurately while keep
         result: 'pass',
         pack_id: 'p-s01-2',
         inputs: [{ file: 'shots/S01/v2/draft.mp4', sha256: vidS01 }],
-        recorded_at: '2026-12-30T06:00:00Z',
+        recorded_at: '2026-12-29T22:00:00-08:00', // 12-30 06:00 UTC, inside the window
         defects: [],
       }),
     );
@@ -320,7 +320,7 @@ test('SC1 synthetic film computes all new baseline metrics accurately while keep
           file: 'vision-1.json',
           valid: false,
           reasons: ['BAD_SCHEMA'],
-          canary: 'caught',
+          canary: 'missed', // Malformed JSON never reached the canary check.
           verifier_session: 'sess-4',
           recorded_at: '2026-12-30T07:30:00Z',
         }),

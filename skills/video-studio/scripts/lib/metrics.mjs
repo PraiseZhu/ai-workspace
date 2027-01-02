@@ -396,9 +396,9 @@ function orderRecordTimestampMs(row) {
 function classifyInvalidRecord(rec) {
   if (rec.valid) return 'valid';
   const reasons = Array.isArray(rec.reasons) ? rec.reasons.filter((x) => typeof x === 'string') : [];
-  const canaryMiss =
-    reasons.some((x) => x.includes('CANARY')) || rec.canary === 'missed';
-  const formatErr = reasons.some((x) => !x.includes('CANARY'));
+  // Parse failures also carry 'missed'. Only fall back to the flag for legacy rows without reasons.
+  const canaryMiss = reasons.includes('CANARY_MISSED') || (reasons.length === 0 && rec.canary === 'missed');
+  const formatErr = reasons.some((x) => x !== 'CANARY_MISSED');
   if (canaryMiss && formatErr) return 'both';
   if (canaryMiss) return 'canary_only';
   return 'format_only';
@@ -621,8 +621,8 @@ function computeBaselineMetrics({
   for (const [shotId, item] of firstPassByShot.entries()) {
     const sec = Number(shotsById.get(shotId)?.duration_sec) || 0;
     totalPassedSecRaw += sec;
-    if (typeof item.report.recorded_at === 'string' && item.report.recorded_at.length >= 10) {
-      const dayKey = item.report.recorded_at.slice(0, 10);
+    if (item.recorded_ms !== null) {
+      const dayKey = new Date(item.recorded_ms).toISOString().slice(0, 10);
       byDay[dayKey] = Number(((byDay[dayKey] || 0) + sec).toFixed(2));
     }
   }
