@@ -674,3 +674,81 @@ test('主控复核恢复/封存、exam relabel 同步与历史记录重放（含
     e.cleanup();
   }
 });
+
+test('CLI 薄透传：vs.mjs exam canary-replay 支持时间窗与 --reset，exam status 纯文本附停抽待主控复核列', () => {
+  const e = setupVisionEnv('vs-canary-cli-replay-');
+  try {
+    writeTrustedHands(e.libDir);
+    const keysRoot = join(e.libDir, 'data', 'qc-keys', 'synth-film');
+    const writeHistory = (shot, att, packId, examItem, records) => {
+      mkdirSync(join(keysRoot, shot, `v${att}`), { recursive: true });
+      writeFileSync(
+        join(keysRoot, shot, `v${att}`, 'key.json'),
+        JSON.stringify({
+          schema: 1,
+          pack_id: packId,
+          shot,
+          attempt: att,
+          canary: { item_id: 'P01', suite: 'hands', exam_item: examItem, defect: 'hands_count' },
+        }),
+      );
+      mkdirSync(join(e.filmDir, 'qc', shot, `v${att}`), { recursive: true });
+      writeFileSync(
+        join(e.filmDir, 'qc', shot, `v${att}`, 'vision-records.jsonl'),
+        `${records.map((r) => JSON.stringify(r)).join('\n')}\n`,
+      );
+    };
+
+    writeHistory('S01', 1, 'cli-p1', 'hands-02', [
+      { seq: 1, pack_id: 'cli-p1', route: 'video-qc-b', verifier_session: 'cli-s1', canary: 'missed', valid: false, reasons: ['CANARY_MISSED'], recorded_at: '2026-12-30T10:00:00.000Z' },
+      { seq: 2, pack_id: 'cli-p1', route: 'video-qc-b', verifier_session: 'cli-s2', canary: 'missed', valid: false, reasons: ['CANARY_MISSED'], recorded_at: '2026-12-30T10:05:00.000Z' },
+    ]);
+    writeHistory('S02', 1, 'cli-p2', 'hands-02', [
+      { seq: 1, pack_id: 'cli-p2', route: 'video-qc-b', verifier_session: 'cli-s1', canary: 'missed', valid: false, reasons: ['CANARY_MISSED'], recorded_at: '2026-12-30T11:00:00.000Z' },
+    ]);
+    writeHistory('S03', 1, 'cli-p3', 'hands-01', [
+      { seq: 1, pack_id: 'cli-p3', route: 'video-qc-b', verifier_session: 'cli-s3', canary: 'missed', valid: false, reasons: ['CANARY_MISSED'], recorded_at: '2026-12-30T12:00:00.000Z' },
+      { seq: 2, pack_id: 'cli-p3', route: 'video-qc-b', verifier_session: 'cli-s4', canary: 'missed', valid: false, reasons: ['CANARY_MISSED'], recorded_at: '2026-12-30T12:05:00.000Z' },
+    ]);
+    writeHistory('S04', 1, 'cli-p4', 'hands-01', [
+      { seq: 1, pack_id: 'cli-p4', route: 'video-qc-b', verifier_session: 'cli-s5', canary: 'missed', valid: false, reasons: ['CANARY_MISSED'], recorded_at: '2027-01-01T14:00:00.000Z' },
+    ]);
+
+    // 1) 全量重放：hands-02 与 hands-01 均停抽
+    const fullCli = runVs(['exam', 'canary-replay', '--film', e.filmDir, '--reset', '--json'], e.env);
+    assert.equal(fullCli.status, 0, fullCli.stderr || fullCli.stdout);
+    const fullOut = JSON.parse(fullCli.stdout);
+    assert.deepEqual(
+      fullOut.suites.hands.paused_items.map((p) => p.id).sort(),
+      ['hands-01', 'hands-02'],
+    );
+
+    // 2) exam status 纯文本输出附列 CANARY_PAUSED（含停抽待主控复核标签）
+    const statusText = runVs(['exam', 'status', '--suite', 'hands'], e.env);
+    assert.equal(statusText.status, 0, statusText.stderr || statusText.stdout);
+    assert.match(statusText.stdout, /CANARY_PAUSED item=hands-02 .*label=停抽待主控复核/);
+    assert.match(statusText.stdout, /CANARY_PAUSED item=hands-01 .*label=停抽待主控复核/);
+
+    // 3) 评估时间窗重放（--reset）：仅 hands-02 停抽，hands-01 仅 2 次不停抽
+    const winCli = runVs(
+      [
+        'exam', 'canary-replay',
+        '--film', e.filmDir,
+        '--since', '2026-12-29T20:57:00Z',
+        '--until', '2027-01-01T12:06:00Z',
+        '--reset', '--json',
+      ],
+      e.env,
+    );
+    assert.equal(winCli.status, 0, winCli.stderr || winCli.stdout);
+    const winOut = JSON.parse(winCli.stdout);
+    assert.deepEqual(winOut.suites.hands.paused_items.map((p) => p.id), ['hands-02']);
+
+    // 4) 缺少 --film 参数时退出非 0
+    const missingFilm = runVs(['exam', 'canary-replay', '--json'], e.env);
+    assert.notEqual(missingFilm.status, 0);
+    assert.equal(JSON.parse(missingFilm.stdout).code, 'MISSING_FLAG_VALUE');
+  } finally {
+    e.cleanup();
+  }
+});
