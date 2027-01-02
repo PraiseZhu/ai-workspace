@@ -866,7 +866,7 @@ function objectCandidates(sentence, vocabulary) {
   return [...terms];
 }
 
-function questionChoices(prefix, original, nodes, current, files, vocabulary, signed) {
+export function questionChoices(prefix, original, nodes, current, files, vocabulary, signed) {
   const texts = original.split(/[。！？；\n]+/u).map(s => s.trim()).filter(Boolean);
   const sentences = [...new Set(texts)].map((text, i) => ({ id: `${prefix}S${i + 1}`, text }));
   const moments = [...new Set(nodes)].filter(node => node !== current)
