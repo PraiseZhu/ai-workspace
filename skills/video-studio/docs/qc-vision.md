@@ -162,6 +162,7 @@ node scripts/vs.mjs qc observe \
 # 查当前待处置或已超 24 小时的程序提示
 node scripts/vs.mjs qc prompts --film <片子目录> [--shot <镜头号>] [--attempt <N>] [--overdue] [--at <ISO时间>] [--json]
 
+# 实际调用会话和 --session 均须匹配登记的片子主控。
 # 主控登记单条程序提示处置（绑定当前 pack_id 与 program.json 指纹）
 node scripts/vs.mjs qc dispose \
   --film <片子目录> --shot <镜头号> --attempt <N> \
@@ -182,6 +183,7 @@ node scripts/vs.mjs qc dispose \
   - 同时存在的 `hands`、`dialogue`、`same_verifier`、`route_drift`、`vision_report`、`canary`、`likeness-*` 等其他待人工项不会被程序提示处置连带解除。
 - **24 小时超期查询与对账叫醒**：
   - 每条待处置程序提示记录 `detected_at` 与 24 小时后的 `due_at`（同包重算不重置计时）；未满 24 小时不报超期，满 24 小时未处置由 `qc prompts --overdue` 查出。
+  - 即使报告已因其他缺陷判为 `fail`，仍可查到未处置的程序提示。相同镜头、类型和端点出现新一轮报告时，旧提醒自动结项。重算旧报告不会重开提醒。
   - 片子登记了 `director_session` 时，合成 `needs_human: ["program"]` 报告自动通过 `next.jsonl` 写一条 24 小时主控到期提醒（`vs-reconcile` 在 24 小时后按 `next_step_due` 命中主控叫醒）；该包全部程序提示处置完成后自动将对应 `next.jsonl` 条目标记 `done` 结项，不再触发。
 
 ## 旧片验片约定（`qc/policy.json`，#530）
