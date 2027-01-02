@@ -32,6 +32,7 @@ Qwen4 和 Muse 各自通过时算异型号两路。两个 Qwen4 会话须为不�
 | `data/trust.json` | 每个检查项最近一次考试：过没过、每条路由读回的模型、日期 | 进 |
 | `data/thresholds.json` | 考卷定出的程序阈值（`exam run` 写） | 进 |
 | `data/escapes.jsonl` | 漏检记录（`escape add` 追加） | 进 |
+| `data/canary-health.json` | 每道对照题按会话去重的出题、命中、漏检计数与停抽待主控复核记录 | 不进 |
 | `data/qc-keys/` | 每个验片包的编号和对照图答案、考题包答案 | 不进 |
 
 ## 正式验片包（`qc pack`）
@@ -65,7 +66,7 @@ vs.mjs qc pack --film <目录> --shot <镜头号> --attempt <N> --kind keyframe|
    - 同场切点另附 `reference-cut-<序号>.png`，按全部剪辑点从 1 编号，换场跳过且不重排。左为上镜末帧，右为下镜首帧，图中不标数值和判定。旧拼片检查没有接缝信息时仍按原规则验片。
    - 每张并排图对应一道 `kind: record` 题。主体位置和动作连续填 `pass: true`，不连续填 `false`，`items` 留空，`note` 写依据。在 `report.json` 的 `seams` 按切点、图名和验片路线查答案。记录题不参与 `result`、`defects` 或 `needs_human`。
 5. **纯黑无角色过场出题**：单镜头（`kind` 为 `keyframe` 或 `video`）为做法 C（`mode: "C"`）、契约/镜头没有角色（无 `characters`、`character_count <= 0` 且 `hands_visible`、`face_closeup` 均为假），且全部输入画面纯黑（视频检查已解码全片所有帧，关键帧检查全部入包图，每帧平均亮度 ≤ 12 且非黑像素占比 ≤ 1%）时，`qc pack` 过滤掉人物、画风、暖光类题目（含 `bible.*` / `film.*` 角色画风铁律与 `program.vision.ref_stats` 及参考帧），保留镜头自写非人物/画风/暖光条款（含自定义 `id`）与闪帧/转场题，并确保白闪、黑闪与转场三类检查均覆盖，同时在 `key.json` 记 `pure_black_transition: true`。镜头只要包含角色或任意一帧非纯黑，原有全部题目照常出。
-6. **对照图**：从考卷里抽 1 张答案为「有问题」的看图题（未标记旧片的关键帧默认抽 `hands`，可用 `--canary-suite` 指定），按同样格式混进包里随机位置。包里不标是哪张；验片员要在它的 `defects` 里报出那道题的缺陷类型才算判出。
+6. **对照图**：从考卷里抽 1 张答案为「有问题」且未处于「停抽待主控复核」的看图题（未标记旧片的关键帧默认抽 `hands`，可用 `--canary-suite` 指定；`selectCanary` 自动跳过停抽中的题，全部停抽时按 `NO_CANARY` 拒绝出包，不回退抽用停抽题），按同样格式混进包里随机位置。包里不标是哪张；验片员要在它的 `defects` 里报出那道题的缺陷类型才算判出。
 7. **`questions.json`**：规则（含放大说明：验片员可以自己再放大、裁剪包里的图来看，只读、临时图放 `out/zoom/` 并在交卷前删掉；考卷用同一句，`ZOOM_RULE`）、缺陷词表、条目和图片清单、题目。契约里 `detector: vision` 的每一条变成一道题，包含本镜已签的分镜意图条目：`shots.json` 中每条 `intentional`（字符串，或对象的 `text`/`reason` 字段）生成 `must` 题（`source` 为 `shot.<镜>.intentional.<序号>`，原文照抄）；做法 C（本机渲染）镜头的非空 `camera` 描述生成 1 道 `must` 题（`source` 为 `shot.<镜>.camera`，做法 A、B 镜头的 `camera` 不进题，不带制作提示词、答案或主控结论）。若自定义规则 `id` 与上述分镜意图编号冲突，新出验片包（`qc pack`）直接报 `CONTRACT_ID_CONFLICT` 拒绝而非覆盖旧规则（仅核验既有契约指纹的下单与拼片路径不受影响）；纯黑无角色过场仅对真实生成的本镜分镜意图题独立保留，且不顶替原有白闪、黑闪和转场检查。`hands_visible` 的镜头加「逐只数手指」；程序标的可疑帧问「条目 Fxx 有没有闪、跳、变形」（只写条目号，不写帧号）；这一次（`qc/<镜头>/v<N>/program.json`）的程序检查写了看图确认题（`vision_questions`）时，每道变成一道题（见下文「程序检查的看图确认题」）。有角色的镜头（`shots.json` 写了非空 `characters`）在 `questions.json` 写明 `target_characters`（每个角色的 `id` 与 `name`）；非特写镜头照常出包、只写目标角色；脸部特写镜头（`face_closeup: true`）另把目标角色在设定卡与 `film.json`（`refs`、`approved_refs`）里已登记、指纹相符的片内普通文件复制进包作 `ref-<角色 id>-<序号>.png`（原字节落盘、不印编号，与考卷共用同一套函数、文件名与 `CHARACTER_REF_RULE` 规则措辞，非条目不作答），并在 `character_references` 与 `face.closeup` 题面指明对照图文件；目标角色缺已登记参考图（或显式 `characters: []`）时退出码 `3` 报 `NO_CHARACTER_REFERENCE`，参考图为软链、片外路径、缺失或指纹不符时退出码 `3` 拒出。规则写明题目只针对本镜条目：每个条目单独对照题目判断，答 `false` 时 `items` 写出不满足的条目编号（至少一个）；同时写明这条只管答题，每个条目的缺陷照常逐个查、写进自己的 `defects`（不写「不属于本镜的只报缺陷」一类的话，#291 实测那样会让验片员不查对照图）。规则另写明有意效果的判法（并标明本包实际生成的分镜意图题号，无意图时写「本包无」）：分镜意图条目明确要求的效果（例如干扰、收黑、截断）不算其他题的缺陷，也不算条目缺陷；条目没写到的变化、错字、过早缺字、多出或缺少的字照常判缺陷。新增分镜意图条目仅用于新出验片包出题，不改变已有契约指纹 `contract_sha256`，旧验片记录、报告和返修计次照原值核验。规则不提对照图，也不点明是哪张。另附答卷格式。
    - 多时刻镜头（`source_nodes` 至少两项）的静帧包若已确定端点（`first` 或 `last`），分镜意图题（含做法 C 的运镜题）列出全部时刻编号，首帧只判第一个时刻，末帧只判最后一个时刻。若这一端同时满足已签分镜核验（`approved_file`/`approved_sha256`）且本次 `program.json` 绑定了同端点、同来源与同指纹的参考图（未签普通 `refs/` 图、缺 `reference` 的旧程序报告或 `--no-program` 均不算），包内另附本刻已签分镜参考图 `reference-storyboard-<first|last>.png`（不印编号、不是待验图、不作答，记入 `questions.json` 的 `moment_reference` 及 `key.json` / `report.json` 的 `reference.pack_file`、`pack_sha256`、`approved_file`、`approved_sha256`），由 `contractVisionQuestions` 生成的契约非意图题（如 `shot.<镜>.must.*`、`shot.<镜>.never.*`、`bible.*`、`film.*`、`props.continuity`）也使用同一套时刻说明与不适用判法并合进同一行规则；不满足已签与程序绑定时，不放参考图，契约非意图题不允许答不适用，照旧必须满足。原文涉及多个时刻时，照常判断这一刻的要求。
    - 只有原文全属其他时刻、且（对契约题需对照本刻已签分镜参考图确认）此刻不该出现时，才可答不适用。以下引文示例仅用于旧答卷：`{"id":"Q28","applicable":false,"pass":true,"items":[],"note":"「桌外空掌」属于 S48，本刻分镜里没有此画面"}`。未填 `basis` 时，须完整引用本题至少一句原文（含逗号前的限定），并在引文外写明所属的其他时刻编号（仅限本镜所列的另一时刻，不得虚构全片角色归属）；全片角色设计题涉及本镜 `target_characters` 以外的人物时，不得把它强归到另一时刻，按题里的在场条件正常判断；契约非意图题还须在引文与时刻编号之外写明本刻分镜里没有它的依据（认「出现」「入画」「出镜」「入镜」等出现类描述，如「本刻分镜无书童出镜」「书童未入镜」；认带空格的人名，引文与说明共用空白处理并按拉丁字母整词比对，不把不同名字混同；认「及」连接引文里的多个对象，如「书童及折扇」，含「及」的固定词如「以及」「涉及」不拆，引文外对象照常拒收）。缺 `note`、`pass` 不为 `true`、`items` 非空、只引半句（缺逗号前限定）、仅写“属于 S48”、写了本镜未列的时刻编号、说明对象不在引文里、引用其他题的句子、只写当前时刻或契约题缺本刻分镜依据，均按答卷格式错拒收。报告将契约非意图题与分镜意图题里各有效答卷一致判为不适用的题号一起单列在 `not_applicable_questions`，不计通过或不满足。两路合并时任一路判适用且不满足，照常记缺陷。以下一律不允许写 `applicable`：手部计数题（`hands.count`）、程序可疑帧题和程序看图确认题、闪烁和转场题（含承担闪烁/转场检查的契约题）、接缝与端点对照记录题，以及视频包、交接窗口包、单时刻镜头静帧包、端点未解析静帧包和无已签分镜程序绑定端的契约非意图题。
@@ -274,7 +275,26 @@ vs.mjs exam pack --suite "likeness-示例 系列" --film "$FILM"
 
 - **人物考卷样本不足（`insufficient_sample`）与置信区间**：`likeness-<系列>` 在用走样题少于 10 道时，有效且能读回模型的路由记为 `insufficient_sample`（样本不足），并附召回率的 Clopper-Pearson 95% 置信区间 `recall_ci`（含 `lower`、`upper`、`level: 0.95`、`method: "clopper-pearson"`、`tp`、`total`）以及 `defect_items`、`min_defect_items: 10`（例如 3/3 下限约 29.2%，2/3 约 9.4%–99.2%）。已交卷的路由都有效且能读回模型时，整卷也报样本不足。若有一路答卷无效或读不回模型，整卷报 `untrusted` 且不提供整卷区间，有效路由保留自己的区间。待重考状态优先。达到 10 道及以上走样题后沿用现有及格线判 `trusted` / `untrusted`，同样附带 `recall_ci`。`hands`、通用看图卷及 `grain`、`motion` 程序题口径不变。下游读取到 `insufficient_sample` 时一律按非可信处理，正式验片结论仍为 `needs_human`（待你看），不得当成可信自动放行。
 
-没达标写 `untrusted`；考卷加了新题或撤题后还没重考写 `pending_retest`；`likeness-<系列>` 走样题不足 10 道写 `insufficient_sample`。三者在正式验片里都按非可信处理。`exam status` 输出 `status`、`recall`、`false_positive`、`margin_ratio`、`events_found`、`tested_at`，看图题另给每条路由读回的模型，`likeness-<系列>` 另附 `recall_ci`、`defect_items`、`min_defect_items`，有撤题记录时附 `retired_items`（题号、时间、原因、依据与指纹）；没考过的考卷退出码 `2`（`NO_EXAM_RESULT`）。
+没达标写 `untrusted`；考卷加了新题或撤题后还没重考写 `pending_retest`；`likeness-<系列>` 走样题不足 10 道写 `insufficient_sample`。三者在正式验片里都按非可信处理。`exam status` 输出 `status`、`recall`、`false_positive`、`margin_ratio`、`events_found`、`tested_at`，看图题另给每条路由读回的模型以及 `canary_health`（每道对照题按会话去重的出题/命中/漏检次数、命中率与「停抽待主控复核」待复核题清单），`likeness-<系列>` 另附 `recall_ci`、`defect_items`、`min_defect_items`，有撤题记录时附 `retired_items`（题号、时间、原因、依据与指纹）；没考过的考卷退出码 `2`（`NO_EXAM_RESULT`）。
+
+## 对照题体检与停抽复核
+
+- **统计口径（按会话去重）**：每次正式验片收卷（`qc record`）核对对照图命中（`caught`）或漏检（`missed` 且含 `CANARY_MISSED`）后，自动将记录写入 `$LIB/data/canary-health.json`（不进 git）。同一道题按 `(session_id, pack_id)` 去重（同一验片会话在同一包重交只计首次结果，避免刷重交误触发；同一会话在不同验片包抽到同一题分别计次，独立会话数按去重后的 `session_id` 计）。无 `session_id` 的历史旧记录记入未归属统计，不计入独立会话、不触发自动停抽；答卷不是合法 JSON 且未进入对照题判定的 `BAD_SCHEMA` 不计为对照题漏检。
+- **自动停抽条件**：同一道对照题在当前在用窗口内，至少 **2 个独立会话**累计漏检至少 **3 次**（按单题计数）时，自动标记为 `paused_pending_review`（`停抽待主控复核`）并写入停抽时间与原因：
+  - 仅 1 个会话漏检 3 次、或 2 个独立会话各漏检 1 次（累计 2 次）时，不触发停抽，照常抽用。
+  - 停抽后，下一次 `selectCanary`（`qc pack`）自动跳过该题；若某考卷所有可用对照题均已停抽，出包直接报 `NO_CANARY`（`canary_version: 1` 写 `needs_human: ["canary"]`），不回退抽用停抽题。
+  - `vs.mjs exam status --suite <考卷> --json` 在 `canary_health` 中列出每道对照题的 `shown`、`caught`、`missed`、`hit_rate`、`sessions`、`caught_sessions`、`missed_sessions` 与状态，并在 `canary_health.paused_items` 列出所有「停抽待主控复核」题目。
+- **红线不变**：
+  - **不改标准答案**，**不删题**（停抽只暂停 `selectCanary` 抽用，考卷清单 `exam-manifest.json` 里的原题与原答案不动）；
+  - **不放宽对照题漏检作废**：含对照题漏检（`CANARY_MISSED`）的答卷仍整卷作废，触发停抽当次及停抽前已判的结论不变；
+  - **不替主控做复核结论**：工具只负责停抽和呈报待复核题，是否恢复或封存由主控复核后定夺。
+- **主控复核口径（2027-01-01 已定）**：
+  1. **先查近重复题**：复核停抽题时，先核查与题库内其他题是否为同一底图/同一构图的近重复题（例如同图不同尺寸）。近重复题合并看命中率，不当作两道独立题证明「模型不行」。
+  2. **对比单题出包与混排验片包**：复核证据须包含「按考卷版式单题出包」与「混排验片包（含真实镜头、视频 560px 六格拼页等）」的对比。若单题出包能稳定命中、仅在混排验片包高频漏检，先怀疑出包版式（缩放尺寸、拼页清晰度、多图干扰），不先换模型、不改标准答案。
+  3. **隐私边界**：盲测原始证据与片子样本只保存在片子所在电脑及私有单 `PraiseZhu/project-reverie#42`，公开仓文档与 PR 只写结论和私有单链接。
+- **复核后处置（恢复或封存）**：
+  - **恢复抽用**：确认题目本身无问题（如漏检由混排版式引起且已定位）时，由主控登记复核恢复（`reviewCanaryItem` 的 `resume` 或双路复标 `exam relabel` 全一致确认在用）；历史累计统计完整保留，并从复核时刻起重新计算新的停抽窗口。
+  - **封存**：确认题目本身不适合作对照题（例如裁图过小、指根不可辨、近重复冗余）时，由主控登记复核封存（`quarantined`，可经 `exam relabel` 或 `reviewCanaryItem` 的 `quarantine`）；原题文件、原标准答案与历史成绩完整保留，不删除原题。
 
 ## 漏检回灌（`escape add`）
 

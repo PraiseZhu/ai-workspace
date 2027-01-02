@@ -31,6 +31,7 @@ import {
   writeCharacterReferenceFiles,
 } from './contract.mjs';
 import { verifyGate } from './approvals.mjs';
+import { normalizeSessionRef } from './dispatch.mjs';
 import { computeScope, findShot, readFilm, readJsonFile, readShots, sha256Buffer, sha256File } from './film.mjs';
 import { runFfmpegCommand } from './frames.mjs';
 import { EXIT_CODES, VsError, resolveVideoLibraryDir } from './paths.mjs';
@@ -83,6 +84,7 @@ export function libPaths(libDir) {
     trust: join(libDir, 'data', 'trust.json'),
     thresholds: join(libDir, 'data', 'thresholds.json'),
     escapes: join(libDir, 'data', 'escapes.jsonl'),
+    canaryHealth: join(libDir, 'data', 'canary-health.json'),
     examAssets: join(libDir, 'assets', 'exam'),
     examPacks: join(libDir, 'assets', 'exam-packs'),
     examKeys: join(qcKeysDir(libDir), 'exam'),
@@ -1411,6 +1413,8 @@ export function examStatus({ suite: suiteArg, env = process.env, configPath } = 
   const models = byRoute
     ? Object.fromEntries(Object.entries(byRoute).map(([r, v]) => [r, v.model_readback]))
     : undefined;
+  const isVisionSuite = (entry.kind || suiteConfig(suite, manifestSuite).kind) === 'vision';
+  const canaryHealth = isVisionSuite ? buildSuiteCanaryHealthSummary(libDir, suite, manifestSuite) : undefined;
   return {
     suite,
     status,
@@ -1433,6 +1437,7 @@ export function examStatus({ suite: suiteArg, env = process.env, configPath } = 
     ...(entry.threshold !== undefined ? { threshold: entry.threshold } : {}),
     ...(models ? { models, by_route: byRoute } : {}),
     ...(byModel ? { by_model: byModel } : {}),
+    ...(canaryHealth ? { canary_health: canaryHealth } : {}),
   };
 }
 
@@ -2159,9 +2164,11 @@ export function relabelExam({ suite: suiteArg, item, reviews, env }) {
   }
   const quarantine = labels.some(l => l.has_defect !== target.answer?.has_defect ||
     (suite === 'hands' && !l.visible_roots));
-  target.reviews = [...(target.reviews || []), { at: new Date().toISOString(), labels }];
+  const reviewedAt = new Date().toISOString();
+  target.reviews = [...(target.reviews || []), { at: reviewedAt, labels }];
   target.status = quarantine ? 'quarantined' : 'active';
   writeManifest(lib, manifest);
+  syncCanaryHealthAfterRelabel(lib, suite, item, { quarantine, at: reviewedAt });
   return { suite, item, status: target.status };
 }
 
@@ -2582,4 +2589,751 @@ export function evaluateSuiteRouteTrust(
       : {}),
     routes: routeResults,
   };
+}
+
+// ---------------------------------------------------------------------------
+// 对照题体检：按会话去重记录命中/漏检、达阈值自动停抽待主控复核、历史重放与复核处置
+// ---------------------------------------------------------------------------
+
+export const CANARY_HEALTH_SCHEMA = 1;
+export const CANARY_PAUSE_MIN_SESSIONS = 2;
+export const CANARY_PAUSE_MIN_MISSES = 3;
+export const CANARY_STATUS_ACTIVE = 'active';
+export const CANARY_STATUS_PAUSED = 'paused_pending_review';
+export const CANARY_STATUS_QUARANTINED = 'quarantined';
+export const CANARY_STATUS_RETIRED = 'retired';
+export const CANARY_PAUSED_LABEL = '停抽待主控复核';
+
+const CANARY_LOCK_STALE_MS = 30_000;
+const CANARY_LOCK_WAIT_MS = 25;
+const CANARY_LOCK_MAX_RETRIES = 200;
+const SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms) {
+  Atomics.wait(SLEEP_ARRAY, 0, 0, ms);
+}
+
+function emptyCanaryHealth() {
+  return { schema: CANARY_HEALTH_SCHEMA, updated_at: null, suites: {} };
+}
+
+function emptyCanaryItemEntry() {
+  return {
+    status: CANARY_STATUS_ACTIVE,
+    paused_at: null,
+    paused_reason: null,
+    active_since: null,
+    active_since_index: 0,
+    review: null,
+    observations: [],
+    unattributed_observations: [],
+  };
+}
+
+export function extractCanarySessionId(record) {
+  if (!record || typeof record !== 'object') return null;
+  const direct = normalizeSessionRef(record.verifier_session);
+  if (direct) return direct;
+  const crew = record.crew && typeof record.crew === 'object' ? record.crew : null;
+  if (!crew) return null;
+  const order = record.route === 'video-qc-b'
+    ? [crew.qc_b, crew['qc-b'], crew.qc]
+    : [crew.qc, crew.qc_b, crew['qc-b']];
+  for (const seat of order) {
+    const sid = normalizeSessionRef(seat?.session_id);
+    if (sid) return sid;
+  }
+  return null;
+}
+
+export function readCanaryHealth(libDir, { required = false } = {}) {
+  const p = libPaths(libDir).canaryHealth;
+  if (!required && !existsSync(p)) return emptyCanaryHealth();
+  const data = readJsonFile(p, '对照题体检记录 canary-health.json');
+  if (
+    !data ||
+    typeof data !== 'object' ||
+    Array.isArray(data) ||
+    data.schema !== CANARY_HEALTH_SCHEMA ||
+    !data.suites ||
+    typeof data.suites !== 'object' ||
+    Array.isArray(data.suites)
+  ) {
+    throw new VsError(EXIT_CODES.ERROR, 'BAD_CANARY_HEALTH', `对照题体检记录格式不对（需要 schema=1 与 suites 对象）：${p}`);
+  }
+  return data;
+}
+
+function writeCanaryHealthAtomic(libDir, data) {
+  const p = libPaths(libDir).canaryHealth;
+  const dir = dirname(p);
+  mkdirSync(dir, { recursive: true });
+  const tmp = `${p}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+  const payload = {
+    schema: CANARY_HEALTH_SCHEMA,
+    updated_at: new Date().toISOString(),
+    suites: data.suites || {},
+  };
+  try {
+    writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+    renameSync(tmp, p);
+  } catch (error) {
+    rmSync(tmp, { force: true });
+    throw error;
+  }
+}
+
+function withCanaryHealthLock(libDir, fn) {
+  const dataDir = join(libDir, 'data');
+  mkdirSync(dataDir, { recursive: true });
+  const lockDir = join(dataDir, '.canary-health.lock');
+  let acquired = false;
+  for (let attempt = 0; attempt < CANARY_LOCK_MAX_RETRIES; attempt += 1) {
+    try {
+      mkdirSync(lockDir);
+      acquired = true;
+      break;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      let stale = false;
+      try {
+        const st = lstatSync(lockDir);
+        stale = Date.now() - st.mtimeMs > CANARY_LOCK_STALE_MS;
+      } catch (statErr) {
+        if (statErr.code === 'ENOENT') continue;
+        throw statErr;
+      }
+      if (stale) {
+        rmSync(lockDir, { recursive: true, force: true });
+        continue;
+      }
+      sleepSync(CANARY_LOCK_WAIT_MS);
+    }
+  }
+  if (!acquired) {
+    throw new VsError(EXIT_CODES.ERROR, 'CANARY_HEALTH_LOCKED', `对照题体检记录锁超时：${lockDir}`);
+  }
+  try {
+    return fn();
+  } finally {
+    rmSync(lockDir, { recursive: true, force: true });
+  }
+}
+
+function dedupeCanaryObservations(rawObservations = []) {
+  const out = [];
+  const seen = new Set();
+  for (const obs of Array.isArray(rawObservations) ? rawObservations : []) {
+    if (!obs || typeof obs !== 'object') continue;
+    if (obs.outcome !== 'caught' && obs.outcome !== 'missed') continue;
+    const sid = normalizeSessionRef(obs.session_id);
+    if (!sid) continue;
+    const packId = typeof obs.pack_id === 'string' && obs.pack_id.trim() ? obs.pack_id.trim() : null;
+    const key = typeof obs.key === 'string' && obs.key.trim()
+      ? obs.key.trim()
+      : (packId ? `${sid}::${packId}` : sid);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ ...obs, key, session_id: sid, pack_id: packId });
+  }
+  return out;
+}
+
+function isObservationInActiveWindow(obs, index, activeSinceIndex, activeSinceMs) {
+  if (index < activeSinceIndex) return false;
+  if (activeSinceMs !== null && obs.recorded_at) {
+    const obsMs = Date.parse(obs.recorded_at);
+    if (Number.isFinite(obsMs) && obsMs < activeSinceMs) return false;
+  }
+  return true;
+}
+
+function summarizeCanaryItem(itemId, rawEntry = null, { manifestItem = null } = {}) {
+  const entry = rawEntry && typeof rawEntry === 'object' ? rawEntry : emptyCanaryItemEntry();
+  const observations = dedupeCanaryObservations(entry.observations);
+  const unattributed = Array.isArray(entry.unattributed_observations) ? entry.unattributed_observations.length : 0;
+
+  let caught = 0;
+  let missed = 0;
+  const allSessions = new Set();
+  const caughtSessions = new Set();
+  const missedSessions = new Set();
+
+  const activeSinceIndex = Number.isInteger(entry.active_since_index) && entry.active_since_index >= 0
+    ? entry.active_since_index
+    : 0;
+  const activeSinceMs = typeof entry.active_since === 'string' && Number.isFinite(Date.parse(entry.active_since))
+    ? Date.parse(entry.active_since)
+    : null;
+
+  let windowShown = 0;
+  let windowCaught = 0;
+  let windowMissed = 0;
+  const windowMissedSessions = new Set();
+
+  observations.forEach((obs, idx) => {
+    allSessions.add(obs.session_id);
+    if (obs.outcome === 'caught') {
+      caught += 1;
+      caughtSessions.add(obs.session_id);
+    } else if (obs.outcome === 'missed') {
+      missed += 1;
+      missedSessions.add(obs.session_id);
+    }
+    if (isObservationInActiveWindow(obs, idx, activeSinceIndex, activeSinceMs)) {
+      windowShown += 1;
+      if (obs.outcome === 'caught') windowCaught += 1;
+      else if (obs.outcome === 'missed') {
+        windowMissed += 1;
+        windowMissedSessions.add(obs.session_id);
+      }
+    }
+  });
+
+  const shown = caught + missed;
+  const hitRate = shown > 0 ? Number((caught / shown).toFixed(4)) : null;
+  const meetsThreshold =
+    windowMissedSessions.size >= CANARY_PAUSE_MIN_SESSIONS && windowMissed >= CANARY_PAUSE_MIN_MISSES;
+
+  let status;
+  let statusLabel;
+  let paused = false;
+  if (manifestItem?.status === 'quarantined' || entry.status === CANARY_STATUS_QUARANTINED) {
+    status = CANARY_STATUS_QUARANTINED;
+    statusLabel = '已封存';
+  } else if (manifestItem && isItemRetired(manifestItem)) {
+    status = CANARY_STATUS_RETIRED;
+    statusLabel = '已撤下';
+  } else if (entry.status === CANARY_STATUS_PAUSED || meetsThreshold) {
+    status = CANARY_STATUS_PAUSED;
+    statusLabel = CANARY_PAUSED_LABEL;
+    paused = true;
+  } else {
+    status = CANARY_STATUS_ACTIVE;
+    statusLabel = '在用';
+  }
+
+  return {
+    id: itemId,
+    shown,
+    caught,
+    missed,
+    hit_rate: hitRate,
+    sessions: allSessions.size,
+    caught_sessions: caughtSessions.size,
+    missed_sessions: missedSessions.size,
+    window_shown: windowShown,
+    window_caught: windowCaught,
+    window_missed: windowMissed,
+    window_missed_sessions: windowMissedSessions.size,
+    unattributed,
+    status,
+    status_label: statusLabel,
+    paused,
+    paused_at: paused ? (entry.paused_at || null) : null,
+    paused_reason: paused
+      ? (entry.paused_reason || `同题在 ${windowMissedSessions.size} 个独立会话累计漏检 ${windowMissed} 次，自动停抽待主控复核`)
+      : null,
+    review: entry.review || null,
+  };
+}
+
+function buildSuiteCanaryHealthSummaryFromData(health, suite, manifestSuite = null) {
+  const suiteItems = health?.suites?.[suite]?.items || {};
+  const manifestById = new Map();
+  const orderedIds = [];
+  const seenIds = new Set();
+
+  for (const item of Array.isArray(manifestSuite?.items) ? manifestSuite.items : []) {
+    if (!item?.id) continue;
+    manifestById.set(item.id, item);
+    const isCanaryCandidate = item.answer?.has_defect === true && item.split !== 'holdout';
+    if ((isCanaryCandidate || Object.hasOwn(suiteItems, item.id)) && !seenIds.has(item.id)) {
+      seenIds.add(item.id);
+      orderedIds.push(item.id);
+    }
+  }
+  for (const itemId of Object.keys(suiteItems).sort()) {
+    if (!seenIds.has(itemId)) {
+      seenIds.add(itemId);
+      orderedIds.push(itemId);
+    }
+  }
+
+  const items = orderedIds.map((id) =>
+    summarizeCanaryItem(id, suiteItems[id] || null, { manifestItem: manifestById.get(id) || null }),
+  );
+  const byItem = Object.fromEntries(items.map((item) => [item.id, item]));
+  const pausedItems = items
+    .filter((item) => item.paused)
+    .map((item) => ({
+      id: item.id,
+      status: item.status,
+      status_label: item.status_label,
+      shown: item.shown,
+      caught: item.caught,
+      missed: item.missed,
+      hit_rate: item.hit_rate,
+      missed_sessions: item.missed_sessions,
+      window_missed: item.window_missed,
+      window_missed_sessions: item.window_missed_sessions,
+      paused_at: item.paused_at,
+      paused_reason: item.paused_reason,
+    }));
+
+  return {
+    thresholds: {
+      min_sessions: CANARY_PAUSE_MIN_SESSIONS,
+      min_misses: CANARY_PAUSE_MIN_MISSES,
+    },
+    items,
+    by_item: byItem,
+    paused_items: pausedItems,
+  };
+}
+
+export function buildSuiteCanaryHealthSummary(libDir, suiteArg, manifestSuite = null) {
+  const suite = normalizeSuiteName(suiteArg);
+  const health = readCanaryHealth(libDir);
+  return buildSuiteCanaryHealthSummaryFromData(health, suite, manifestSuite);
+}
+
+export function pausedCanaryItemIds(libDir, suiteArg) {
+  const suite = normalizeSuiteName(suiteArg);
+  const health = readCanaryHealth(libDir);
+  const suiteItems = health.suites?.[suite]?.items;
+  const paused = new Set();
+  if (!suiteItems || typeof suiteItems !== 'object') return paused;
+  for (const [itemId, rawEntry] of Object.entries(suiteItems)) {
+    if (summarizeCanaryItem(itemId, rawEntry).paused) paused.add(itemId);
+  }
+  return paused;
+}
+
+function applyCanaryObservationToHealth(health, obsInput) {
+  const suite = normalizeSuiteName(obsInput.suite);
+  const itemId = typeof obsInput.itemId === 'string' && obsInput.itemId.trim() ? obsInput.itemId.trim() : null;
+  if (!itemId) {
+    throw new VsError(EXIT_CODES.ERROR, 'MISSING_CANARY_ITEM', '对照题体检记录缺少题号 itemId');
+  }
+  const outcome = obsInput.outcome;
+  if (outcome !== 'caught' && outcome !== 'missed') {
+    throw new VsError(EXIT_CODES.ERROR, 'INVALID_CANARY_OUTCOME', `对照题体检结果无效：${String(outcome)}`);
+  }
+  if (
+    outcome === 'missed' &&
+    Array.isArray(obsInput.reasons) &&
+    obsInput.reasons.length > 0 &&
+    !obsInput.reasons.includes('CANARY_MISSED')
+  ) {
+    return { recorded: false, duplicate: false, paused_triggered: false, skipped_reason: 'not_canary_missed' };
+  }
+
+  if (!health.suites[suite] || typeof health.suites[suite] !== 'object') {
+    health.suites[suite] = { items: {} };
+  }
+  if (!health.suites[suite].items || typeof health.suites[suite].items !== 'object') {
+    health.suites[suite].items = {};
+  }
+  if (!health.suites[suite].items[itemId]) {
+    health.suites[suite].items[itemId] = emptyCanaryItemEntry();
+  }
+  const itemEntry = health.suites[suite].items[itemId];
+  if (!Array.isArray(itemEntry.observations)) itemEntry.observations = [];
+  if (!Array.isArray(itemEntry.unattributed_observations)) itemEntry.unattributed_observations = [];
+
+  const sessionId = normalizeSessionRef(obsInput.sessionId);
+  const packId = typeof obsInput.packId === 'string' && obsInput.packId.trim() ? obsInput.packId.trim() : null;
+  const recordedAt = typeof obsInput.recordedAt === 'string' && obsInput.recordedAt.trim()
+    ? obsInput.recordedAt.trim()
+    : new Date().toISOString();
+
+  if (!sessionId) {
+    const seqPart = obsInput.seq !== undefined && obsInput.seq !== null ? String(obsInput.seq) : recordedAt;
+    const unattrKey = packId ? `pack:${packId}::${seqPart}` : `anon:${seqPart}::${outcome}`;
+    if (itemEntry.unattributed_observations.some((u) => u && u.key === unattrKey)) {
+      return { recorded: false, duplicate: true, paused_triggered: false, unattributed: true, item: summarizeCanaryItem(itemId, itemEntry) };
+    }
+    itemEntry.unattributed_observations.push({
+      key: unattrKey,
+      pack_id: packId,
+      outcome,
+      recorded_at: recordedAt,
+      film: obsInput.film || null,
+      shot: obsInput.shot || null,
+      attempt: obsInput.attempt ?? null,
+    });
+    return { recorded: true, duplicate: false, paused_triggered: false, unattributed: true, item: summarizeCanaryItem(itemId, itemEntry) };
+  }
+
+  const dedupKey = packId ? `${sessionId}::${packId}` : sessionId;
+  if (itemEntry.observations.some((o) => o && o.key === dedupKey)) {
+    return { recorded: false, duplicate: true, paused_triggered: false, unattributed: false, item: summarizeCanaryItem(itemId, itemEntry) };
+  }
+
+  const wasPaused = itemEntry.status === CANARY_STATUS_PAUSED;
+  itemEntry.observations.push({
+    key: dedupKey,
+    session_id: sessionId,
+    pack_id: packId,
+    outcome,
+    recorded_at: recordedAt,
+    film: obsInput.film || null,
+    shot: obsInput.shot || null,
+    attempt: obsInput.attempt ?? null,
+    route: obsInput.route || null,
+    model_readback: obsInput.modelReadback || null,
+    valid: typeof obsInput.valid === 'boolean' ? obsInput.valid : null,
+    reasons: Array.isArray(obsInput.reasons) ? [...obsInput.reasons] : null,
+    file_sha256: obsInput.fileSha256 || null,
+  });
+
+  const summary = summarizeCanaryItem(itemId, itemEntry);
+  let pausedTriggered = false;
+  if (
+    !wasPaused &&
+    itemEntry.status !== CANARY_STATUS_QUARANTINED &&
+    summary.window_missed_sessions >= CANARY_PAUSE_MIN_SESSIONS &&
+    summary.window_missed >= CANARY_PAUSE_MIN_MISSES
+  ) {
+    itemEntry.status = CANARY_STATUS_PAUSED;
+    itemEntry.paused_at = recordedAt;
+    itemEntry.paused_reason = `同题在 ${summary.window_missed_sessions} 个独立会话累计漏检 ${summary.window_missed} 次，自动停抽待主控复核`;
+    pausedTriggered = true;
+  }
+
+  return {
+    recorded: true,
+    duplicate: false,
+    paused_triggered: pausedTriggered,
+    unattributed: false,
+    item: summarizeCanaryItem(itemId, itemEntry),
+  };
+}
+
+export function recordCanaryObservation({
+  libDir: explicitLibDir,
+  env = process.env,
+  configPath,
+  suite,
+  itemId,
+  sessionId,
+  packId,
+  outcome,
+  recordedAt,
+  film,
+  shot,
+  attempt,
+  route,
+  modelReadback,
+  valid,
+  reasons,
+  fileSha256,
+  seq,
+} = {}) {
+  const libDir = explicitLibDir ? resolve(explicitLibDir) : resolveVideoLibraryDir({ env, configPath });
+  return withCanaryHealthLock(libDir, () => {
+    const health = readCanaryHealth(libDir);
+    const res = applyCanaryObservationToHealth(health, {
+      suite,
+      itemId,
+      sessionId,
+      packId,
+      outcome,
+      recordedAt,
+      film,
+      shot,
+      attempt,
+      route,
+      modelReadback,
+      valid,
+      reasons,
+      fileSha256,
+      seq,
+    });
+    if (res.recorded) {
+      writeCanaryHealthAtomic(libDir, health);
+    }
+    return res;
+  });
+}
+
+function syncCanaryHealthAfterRelabel(libDir, suite, itemId, { quarantine, at }) {
+  if (!existsSync(libPaths(libDir).canaryHealth)) return;
+  withCanaryHealthLock(libDir, () => {
+    const health = readCanaryHealth(libDir);
+    const entry = health.suites?.[suite]?.items?.[itemId];
+    if (!entry) return;
+    if (quarantine) {
+      entry.status = CANARY_STATUS_QUARANTINED;
+      entry.paused_at = null;
+      entry.paused_reason = null;
+      entry.review = { action: 'quarantined', at, source: 'exam_relabel' };
+    } else {
+      entry.status = CANARY_STATUS_ACTIVE;
+      entry.paused_at = null;
+      entry.paused_reason = null;
+      entry.active_since = at;
+      entry.active_since_index = Array.isArray(entry.observations) ? entry.observations.length : 0;
+      entry.review = { action: 'resumed', at, source: 'exam_relabel' };
+    }
+    writeCanaryHealthAtomic(libDir, health);
+  });
+}
+
+export function reviewCanaryItem({
+  suite: suiteArg,
+  item: rawItemId,
+  action: rawAction,
+  reason: rawReason,
+  basis: rawBasis = null,
+  session: rawSession,
+  libDir: explicitLibDir,
+  env = process.env,
+  configPath,
+} = {}) {
+  const suite = normalizeSuiteName(suiteArg);
+  const itemId = typeof rawItemId === 'string' && rawItemId.trim() ? rawItemId.trim() : null;
+  if (!itemId) throw new VsError(EXIT_CODES.RULE_REJECTED, 'MISSING_CANARY_ITEM', '复核停抽对照题需要指定题号 item');
+  const actionRaw = typeof rawAction === 'string' ? rawAction.trim().toLowerCase() : '';
+  const action = actionRaw === 'resume' || actionRaw === '恢复'
+    ? 'resume'
+    : (actionRaw === 'quarantine' || actionRaw === '封存' ? 'quarantine' : null);
+  if (!action) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_CANARY_REVIEW_ACTION', '复核动作只允许 resume（恢复）或 quarantine（封存）');
+  }
+  const reason = typeof rawReason === 'string' && rawReason.trim() ? rawReason.trim() : null;
+  if (!reason) throw new VsError(EXIT_CODES.RULE_REJECTED, 'MISSING_REVIEW_REASON', '复核停抽对照题需要非空 reason');
+  const session = normalizeSessionRef(rawSession);
+  if (!session) throw new VsError(EXIT_CODES.RULE_REJECTED, 'MISSING_REVIEW_SESSION', '复核停抽对照题需要主控会话 session');
+  const basis = typeof rawBasis === 'string' && rawBasis.trim() ? rawBasis.trim() : null;
+
+  const libDir = explicitLibDir ? resolve(explicitLibDir) : resolveVideoLibraryDir({ env, configPath });
+  const manifest = readManifest(libDir);
+  const manifestSuite = getSuite(manifest, suite);
+  const target = manifestSuite.items.find((i) => i.id === itemId);
+  if (!target || isItemRetired(target)) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'BAD_CANARY_REVIEW_TARGET', `考卷 ${suite} 中不存在在用题 ${itemId}`);
+  }
+
+  return withCanaryHealthLock(libDir, () => {
+    const health = readCanaryHealth(libDir);
+    if (!health.suites[suite]) health.suites[suite] = { items: {} };
+    if (!health.suites[suite].items) health.suites[suite].items = {};
+    const entry = health.suites[suite].items[itemId] || emptyCanaryItemEntry();
+    health.suites[suite].items[itemId] = entry;
+    const before = summarizeCanaryItem(itemId, entry, { manifestItem: target });
+    if (action === 'resume' && !before.paused) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'CANARY_NOT_PAUSED', `题目 ${suite}/${itemId} 当前不在停抽待复核状态`);
+    }
+
+    const at = new Date().toISOString();
+    if (action === 'quarantine') {
+      target.status = 'quarantined';
+      writeManifest(libDir, manifest);
+      entry.status = CANARY_STATUS_QUARANTINED;
+      entry.paused_at = null;
+      entry.paused_reason = null;
+      entry.review = { action: 'quarantined', at, session, reason, ...(basis ? { basis } : {}) };
+    } else {
+      entry.status = CANARY_STATUS_ACTIVE;
+      entry.paused_at = null;
+      entry.paused_reason = null;
+      entry.active_since = at;
+      entry.active_since_index = Array.isArray(entry.observations) ? entry.observations.length : 0;
+      entry.review = { action: 'resumed', at, session, reason, ...(basis ? { basis } : {}) };
+    }
+    writeCanaryHealthAtomic(libDir, health);
+    return {
+      ok: true,
+      suite,
+      item: itemId,
+      action,
+      status: entry.status,
+      summary: summarizeCanaryItem(itemId, entry, { manifestItem: target }),
+    };
+  });
+}
+
+function collectKeyFilesByPack(rootDir) {
+  const byPack = new Map();
+  if (!existsSync(rootDir)) return byPack;
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile() && entry.name === 'key.json') {
+        const key = readJsonFile(full, `验片包答案 ${full}`);
+        if (key?.pack_id && key?.canary?.suite && key?.canary?.exam_item) {
+          byPack.set(key.pack_id, key);
+        }
+      }
+    }
+  };
+  walk(rootDir);
+  return byPack;
+}
+
+function collectFilmVisionRecords(filmDir) {
+  const qcRoot = join(resolve(filmDir), 'qc');
+  const records = [];
+  if (!existsSync(qcRoot)) return records;
+  for (const shotEntry of readdirSync(qcRoot, { withFileTypes: true })) {
+    if (!shotEntry.isDirectory()) continue;
+    const shotId = shotEntry.name;
+    const shotDir = join(qcRoot, shotId);
+    for (const attEntry of readdirSync(shotDir, { withFileTypes: true })) {
+      if (!attEntry.isDirectory() || !/^v\d+$/.test(attEntry.name)) continue;
+      const attempt = Number(attEntry.name.slice(1));
+      const recPath = join(shotDir, attEntry.name, 'vision-records.jsonl');
+      if (!existsSync(recPath)) continue;
+      const lines = readFileSync(recPath, 'utf8').split('\n').filter((l) => l.trim());
+      lines.forEach((line, idx) => {
+        let parsed;
+        try {
+          parsed = JSON.parse(line);
+        } catch (error) {
+          throw new VsError(
+            EXIT_CODES.ERROR,
+            'CORRUPT_VISION_RECORDS',
+            `${recPath} 第 ${idx + 1} 行不是合法 JSON：${error.message}`,
+          );
+        }
+        records.push({ shotId, attempt, record: parsed });
+      });
+    }
+  }
+  records.sort((a, b) => {
+    const ta = String(a.record?.recorded_at || '');
+    const tb = String(b.record?.recorded_at || '');
+    if (ta !== tb) return ta < tb ? -1 : 1;
+    if (a.shotId !== b.shotId) return a.shotId < b.shotId ? -1 : 1;
+    if (a.attempt !== b.attempt) return a.attempt - b.attempt;
+    return Number(a.record?.seq || 0) - Number(b.record?.seq || 0);
+  });
+  return records;
+}
+
+export function replayCanaryHealth({
+  filmDir,
+  libDir: explicitLibDir,
+  env = process.env,
+  configPath,
+  since = null,
+  until = null,
+  write = true,
+  reset = false,
+} = {}) {
+  const dir = resolve(String(filmDir || '.'));
+  const film = readFilm(dir);
+  const libDir = explicitLibDir ? resolve(explicitLibDir) : resolveVideoLibraryDir({ env, configPath });
+  const manifest = readManifest(libDir);
+
+  let sinceMs = null;
+  let untilMs = null;
+  if (since !== null && since !== undefined && String(since).trim() !== '') {
+    sinceMs = Date.parse(String(since).trim());
+    if (!Number.isFinite(sinceMs)) {
+      throw new VsError(EXIT_CODES.ERROR, 'INVALID_TIME_WINDOW', `since 时间格式无效：${since}`);
+    }
+  }
+  if (until !== null && until !== undefined && String(until).trim() !== '') {
+    untilMs = Date.parse(String(until).trim());
+    if (!Number.isFinite(untilMs)) {
+      throw new VsError(EXIT_CODES.ERROR, 'INVALID_TIME_WINDOW', `until 时间格式无效：${until}`);
+    }
+  }
+  if (sinceMs !== null && untilMs !== null && sinceMs >= untilMs) {
+    throw new VsError(EXIT_CODES.ERROR, 'INVALID_TIME_WINDOW', `since (${since}) 必须早于 until (${until})`);
+  }
+
+  const keysByPack = collectKeyFilesByPack(join(qcKeysDir(libDir), filmKey(dir)));
+  const allRecords = collectFilmVisionRecords(dir);
+
+  const runReplay = (health) => {
+    let recordsScanned = 0;
+    let observationsMatched = 0;
+    let observationsAdded = 0;
+    let duplicatesSkipped = 0;
+    let unattributedCount = 0;
+    let unmatchedPackRecords = 0;
+    const touchedSuites = new Set();
+
+    for (const { shotId, attempt, record } of allRecords) {
+      if (sinceMs !== null || untilMs !== null) {
+        const recMs = record?.recorded_at ? Date.parse(record.recorded_at) : Number.NaN;
+        if (!Number.isFinite(recMs)) continue;
+        if (sinceMs !== null && recMs < sinceMs) continue;
+        if (untilMs !== null && recMs >= untilMs) continue;
+      }
+      recordsScanned += 1;
+      const key = record?.pack_id ? keysByPack.get(record.pack_id) : null;
+      if (!key?.canary?.suite || !key?.canary?.exam_item) {
+        unmatchedPackRecords += 1;
+        continue;
+      }
+      const outcome = record.canary;
+      if (outcome !== 'caught' && outcome !== 'missed') continue;
+      if (outcome === 'missed' && Array.isArray(record.reasons) && record.reasons.length > 0 && !record.reasons.includes('CANARY_MISSED')) {
+        continue;
+      }
+      observationsMatched += 1;
+      const suite = normalizeSuiteName(key.canary.suite);
+      touchedSuites.add(suite);
+      const res = applyCanaryObservationToHealth(health, {
+        suite,
+        itemId: key.canary.exam_item,
+        sessionId: extractCanarySessionId(record),
+        packId: record.pack_id,
+        outcome,
+        recordedAt: record.recorded_at,
+        film: film.codename || null,
+        shot: shotId,
+        attempt,
+        route: record.route || null,
+        modelReadback: record.model_readback || null,
+        valid: record.valid,
+        reasons: record.reasons,
+        fileSha256: key.canary.file_sha256 || null,
+        seq: record.seq,
+      });
+      if (res.unattributed) unattributedCount += 1;
+      else if (res.duplicate) duplicatesSkipped += 1;
+      else if (res.recorded) observationsAdded += 1;
+    }
+
+    const suiteNames = new Set([...touchedSuites, ...Object.keys(health.suites || {})]);
+    const suites = {};
+    for (const name of [...suiteNames].sort()) {
+      suites[name] = buildSuiteCanaryHealthSummaryFromData(health, name, manifest.suites?.[name] || null);
+    }
+
+    return {
+      ok: true,
+      film: film.codename || null,
+      since: since || null,
+      until: until || null,
+      write: Boolean(write),
+      reset: Boolean(reset),
+      records_scanned: recordsScanned,
+      unmatched_pack_records: unmatchedPackRecords,
+      observations_matched: observationsMatched,
+      observations_added: observationsAdded,
+      duplicates_skipped: duplicatesSkipped,
+      unattributed_count: unattributedCount,
+      suites,
+    };
+  };
+
+  if (!write) {
+    const health = reset ? emptyCanaryHealth() : readCanaryHealth(libDir);
+    return runReplay(health);
+  }
+  return withCanaryHealthLock(libDir, () => {
+    const health = reset ? emptyCanaryHealth() : readCanaryHealth(libDir);
+    const result = runReplay(health);
+    writeCanaryHealthAtomic(libDir, health);
+    return result;
+  });
 }
