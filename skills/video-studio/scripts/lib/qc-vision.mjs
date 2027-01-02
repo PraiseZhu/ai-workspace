@@ -71,10 +71,13 @@ import { resolveDefect } from './repair.mjs';
 import {
   activeItems, qualifiedRoutes, normalizeSuiteName,
   collectExamExclusions,
+  extractCanarySessionId,
   manifestItemPath,
   likenessSuiteForFilm,
+  pausedCanaryItemIds,
   readManifest,
   readTrust,
+  recordCanaryObservation,
   resolveTrustForCheck,
   suiteConfig,
 } from './exam.mjs';
@@ -1109,10 +1112,11 @@ export function shotSuite(shot, film, black) {
   return black ? 'typography' : 'spatial';
 }
 
-function selectCanary(libDir, { suite, strict, modern, exclude = [] } = {}) {
+export function selectCanary(libDir, { suite, strict, modern, exclude = [] } = {}) {
   const manifest = readManifest(libDir);
   const suites = suite ? [suite] : Object.keys(manifest.suites || {});
   const candidates = [];
+  let skippedPaused = 0;
   for (const name of suites) {
     const s = manifest.suites?.[name];
     if (!s) continue;
@@ -1127,9 +1131,14 @@ function selectCanary(libDir, { suite, strict, modern, exclude = [] } = {}) {
           defect !== suiteConfig(name).defect)
         throw new VsError(2, 'CANARY_UNTRUSTED', (modern ? 'Muse 未通过专项考卷：' : '专项考卷未通过双路认证：') + name);
     }
+    const pausedIds = pausedCanaryItemIds(libDir, name);
     for (const item of items) {
       if (item.split === 'holdout') continue;
       if (item.answer?.has_defect !== true) continue;
+      if (pausedIds.has(item.id)) {
+        skippedPaused += 1;
+        continue;
+      }
       if (exclude.includes(item.sha256)) continue;
       const abs = manifestItemPath(libDir, item);
       if (!existsSync(abs)) continue;
@@ -1141,7 +1150,7 @@ function selectCanary(libDir, { suite, strict, modern, exclude = [] } = {}) {
     throw new VsError(
       EXIT_CODES.CHECK_FAILED,
       'NO_CANARY',
-      `资料库考卷里没有可用的对照图（需要看图题里答案为「有问题」且文件存在的题目${suite ? `，考卷 ${suite}` : ''}）`,
+      `资料库考卷里没有可用的对照图（需要看图题里答案为「有问题」且未停抽、文件存在的题目${suite ? `，考卷 ${suite}` : ''}${skippedPaused > 0 ? `；另有 ${skippedPaused} 道已停抽待主控复核` : ''}）`,
     );
   }
   return candidates[randomInt(0, candidates.length)];
@@ -3274,13 +3283,57 @@ export function recordVision({
     recorded_at: recordedAt,
   };
   appendFileSync(join(aDir, 'vision-records.jsonl'), `${JSON.stringify(record)}\n`, 'utf8');
+  const recordCanaryHealthSafely = () => {
+    if (
+      !key.canary?.suite ||
+      !key.canary?.exam_item ||
+      !(check.canary === 'caught' || (check.canary === 'missed' && check.reasons.includes('CANARY_MISSED')))
+    ) {
+      return null;
+    }
+    try {
+      recordCanaryObservation({
+        libDir,
+        suite: key.canary.suite,
+        itemId: key.canary.exam_item,
+        sessionId: extractCanarySessionId(record),
+        packId: key.pack_id,
+        outcome: check.canary,
+        recordedAt,
+        film: film?.codename || null,
+        shot: shotId,
+        attempt: att,
+        route,
+        modelReadback: record.model_readback,
+        valid: record.valid,
+        reasons: record.reasons,
+        fileSha256: key.canary.file_sha256 || null,
+        seq: record.seq,
+      });
+      return null;
+    } catch (err) {
+      const warning = {
+        code: err?.ruleCode || err?.code || 'CANARY_HEALTH_WRITE_FAILED',
+        message: err?.message || String(err),
+        replay_command: 'vs.mjs exam canary-replay --film <目录>',
+      };
+      process.stderr.write(`[CANARY_HEALTH_WARN] ${warning.code}: ${warning.message}（可修复后用 ${warning.replay_command} 重放补记）\n`);
+      return warning;
+    }
+  };
   const reportPath = join(aDir, 'report.json');
   if (selfQcMode && !record.valid && existsSync(reportPath)) {
     const existingReport = readJsonFile(reportPath, '已有验片报告 report.json');
     // 同包再次漏检仍须计算连续无效次数，已有报告保留原件。
     const awaitingRoute = existingReport.result === 'pending' && existingReport.awaiting_routes?.includes(route);
     if (existingReport.result !== 'invalid' && !awaitingRoute) {
-      return { record, report: existingReport, report_path: reportPath };
+      const canaryHealthWarning = recordCanaryHealthSafely();
+      return {
+        record,
+        report: existingReport,
+        report_path: reportPath,
+        ...(canaryHealthWarning ? { canary_health_warning: canaryHealthWarning } : {}),
+      };
     }
   }
   const synthesized = synthesizeReport({
@@ -3299,7 +3352,13 @@ export function recordVision({
     dispatcher: segCheck?.dispatcher_session || dispatcher,
     ...(record.valid ? { voidRequest } : {}),
   });
-  return { record, report: synthesized.report, report_path: synthesized.path };
+  const canaryHealthWarning = recordCanaryHealthSafely();
+  return {
+    record,
+    report: synthesized.report,
+    report_path: synthesized.path,
+    ...(canaryHealthWarning ? { canary_health_warning: canaryHealthWarning } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------
