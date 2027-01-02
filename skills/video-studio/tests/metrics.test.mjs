@@ -1080,6 +1080,12 @@ test('default throughput counts UTC production dates independently of event impo
       const m = JSON.parse(res.stdout);
       return [m.window.days, m.passed_sec_per_day];
     }
+    pass('S06', '2026-12-31T23:00:00Z');
+    assert.deepEqual(throughput('--until', '2027-01-01T00:00Z'), [1, 10]);
+    assert.deepEqual(throughput('--until', '2026-12-31T23:00Z'), [0, 0]);
+    assert.deepEqual(throughput('--until', '2027-01-01T00:00:00.001Z'), [2, 5]);
+    assert.deepEqual(throughput('--until', '2027-01-03T00:00Z'), [3, 3.33]);
+    assert.deepEqual(throughput('--until', '2027-01-01T01:00:00+01:00'), [1, 10]);
     pass('S06', '2026-12-30T23:59:58Z');
     pass('S07', '2026-12-30T23:59:59Z');
     const file = join(tmp.root, 'events.jsonl');

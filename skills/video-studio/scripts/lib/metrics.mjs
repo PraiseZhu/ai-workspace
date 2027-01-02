@@ -565,15 +565,10 @@ function computeBaselineMetrics({
     windowDaysRaw = (untilMs - sinceMs) / MS_PER_DAY;
   } else if (sinceMs !== null) {
     windowDaysRaw = Math.max(0, (asOfMs - sinceMs) / MS_PER_DAY);
-  } else if (untilMs !== null) {
-    if (observedMs.length > 0) {
-      const minMs = Math.min(...observedMs);
-      windowDaysRaw = untilMs > minMs ? (untilMs - minMs) / MS_PER_DAY : 1;
-    }
   } else if (observedMs.length > 0) {
     const minMs = Math.min(...observedMs);
-    const maxMs = Math.max(...observedMs);
-    // Without explicit bounds, count both UTC dates, including any days between them.
+    // Without a start bound, count UTC dates. The exclusive end at midnight adds no day.
+    const maxMs = untilMs === null ? Math.max(...observedMs) : untilMs - 1;
     windowDaysRaw = Math.floor(maxMs / MS_PER_DAY) - Math.floor(minMs / MS_PER_DAY) + 1;
   }
 
