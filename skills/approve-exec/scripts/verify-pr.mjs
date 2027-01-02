@@ -10,9 +10,9 @@
 //     [--repo-dir <本机仓库目录>] [--cards-dir <目录>] [--gh-fixture <夹具>] [--timeout-sec <秒，默认 300>] [--regression] [--target <验收对照 JSON>]
 // 输出：一行 JSON；verify 硬检查全通过 exit 0，否则 exit 2。
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
-import { realpathSync, statSync, rmdirSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { realpathSync, statSync, rmdirSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, basename, extname, join } from 'node:path';
+import { resolve, dirname, basename, extname, join } from 'node:path';
 import { isMain, parseArgs } from './lib/common.mjs';
 import { ghRunner } from './lib/github.mjs';
 import { DOC_GLOBS, TEST_GLOBS, ghChecksRunner, matchGlob } from './lib/pr-checks.mjs';
@@ -546,13 +546,16 @@ function* verificationSteps({
   checks = null,
   gh = null,
   timeoutMs = DEFAULT_TIMEOUT_MS,
-  tmpBaseDir = tmpdir(),
+  tmpBaseDir,
   target = null,
   regression = false,
 }) {
   if (typeof repo !== 'string' || !/^[^/\s]+\/[^/\s]+$/.test(repo)) {
     throw new Error(`--repo 要是 owner/repo（当前：${repo}）`);
   }
+  // 工作台的 Seatbelt 自检要求对照文件位于系统临时目录之外。
+  const useRepoScratch = tmpBaseDir === undefined && repoDir && repo.toLowerCase() === 'praisezhu/ai-workspace';
+  if (useRepoScratch) tmpBaseDir = resolve(repoDir, '_tmp');
   sweepTemporary(repoDir, 'verify', tmpBaseDir);
   const resolvedCard = card === undefined ? readRepoCard(repo, cardsDir) : card;
   if (!resolvedCard) {
@@ -699,7 +702,8 @@ function* verificationSteps({
     }
 
     if (needWorktree) {
-      const tmpParent = mkdtempSync(join(tmpBaseDir, 'approve-exec-verify-'));
+      if (useRepoScratch) mkdirSync(tmpBaseDir, { recursive: true });
+      const tmpParent = mkdtempSync(join(tmpBaseDir ?? tmpdir(), 'approve-exec-verify-'));
       const worktreeDir = join(tmpParent, 'wt');
       const cleanup = () => {
         runGit(repoDir, ['worktree', 'remove', '--force', worktreeDir], { allowFail: true });
