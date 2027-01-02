@@ -1,4 +1,4 @@
-import { addExamItem, retireExamItem, generateExam, relabelExam, buildExamPack, examStatus, gradeExam, runProgramExam } from '../lib/exam.mjs';
+import { addExamItem, retireExamItem, generateExam, relabelExam, buildExamPack, examStatus, gradeExam, replayCanaryHealth, runProgramExam } from '../lib/exam.mjs';
 import { EXIT_CODES, VsError, parseCliArgs } from '../lib/paths.mjs';
 
 export const summary = '考卷：程序题开考、看图题出卷与判卷、读可信表 trust.json';
@@ -12,6 +12,7 @@ export const usage = [
   '  （likeness-<系列> 必须带 --film：角色设定从片子的设定卡读，和正式验片同一份）',
   'vs.mjs exam grade --suite <考卷> --vision <答卷或包目录> --verifier-model <读回值> --route video-qc|video-qc-b [--pack <包号>] [--json]',
   'vs.mjs exam status --suite <考卷> [--json]',
+  'vs.mjs exam canary-replay --film <目录> [--since <ISO>] [--until <ISO>] [--reset] [--json]',
 ].join('\n');
 
 function need(flags, names, sub) {
@@ -34,7 +35,7 @@ export async function run(argv, ctx = {}) {
     process.stdout.write(`${usage}\n`);
     return EXIT_CODES.OK;
   }
-  const { flags } = parseCliArgs(rest, { booleanFlags: ['json', 'help'] });
+  const { flags } = parseCliArgs(rest, { booleanFlags: ['json', 'help', 'reset'] });
   if (flags.help) {
     process.stdout.write(`${usage}\n`);
     return EXIT_CODES.OK;
@@ -115,8 +116,35 @@ export async function run(argv, ctx = {}) {
         lines.push(`RETIRED item=${r.id} reason=${r.reason} basis=${r.basis} basis_sha256=${r.basis_sha256} at=${r.at}`);
       }
     }
+    if (res.canary_health?.paused_items?.length) {
+      for (const p of res.canary_health.paused_items) {
+        lines.push(`CANARY_PAUSED item=${p.id} status=${p.status} label=${p.status_label} shown=${p.shown} caught=${p.caught} missed=${p.missed} missed_sessions=${p.missed_sessions} at=${p.paused_at || ''}`);
+      }
+    }
     emit(ctx, flags, res, lines.join('\n'));
     return EXIT_CODES.OK;
   }
-  throw new VsError(EXIT_CODES.ERROR, 'UNKNOWN_SUBCOMMAND', `exam 不支持子动作：${sub}（add|retire|generate|relabel|run|pack|grade|status）`);
+  if (sub === 'canary-replay') {
+    need(flags, ['film'], sub);
+    if ('since' in flags) need(flags, ['since'], sub);
+    if ('until' in flags) need(flags, ['until'], sub);
+    const res = replayCanaryHealth({
+      filmDir: flags.film,
+      since: typeof flags.since === 'string' ? flags.since : null,
+      until: typeof flags.until === 'string' ? flags.until : null,
+      reset: Boolean(flags.reset),
+      env,
+    });
+    const lines = [
+      `EXAM_CANARY_REPLAY film=${res.film || ''} scanned=${res.records_scanned} matched=${res.observations_matched} added=${res.observations_added} duplicates=${res.duplicates_skipped} unattributed=${res.unattributed_count}`,
+    ];
+    for (const [suiteName, suiteSummary] of Object.entries(res.suites || {})) {
+      for (const p of suiteSummary?.paused_items || []) {
+        lines.push(`CANARY_PAUSED suite=${suiteName} item=${p.id} status=${p.status} label=${p.status_label} shown=${p.shown} caught=${p.caught} missed=${p.missed} missed_sessions=${p.missed_sessions} at=${p.paused_at || ''}`);
+      }
+    }
+    emit(ctx, flags, res, lines.join('\n'));
+    return EXIT_CODES.OK;
+  }
+  throw new VsError(EXIT_CODES.ERROR, 'UNKNOWN_SUBCOMMAND', `exam 不支持子动作：${sub}（add|retire|generate|relabel|run|pack|grade|status|canary-replay）`);
 }
