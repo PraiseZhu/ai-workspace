@@ -1065,6 +1065,20 @@ test('审测回归：单片 --reset 保留其他片与主控恢复窗口；--res
         manifestBeforeBadRelabel,
         '体检损坏时 relabelExam 不得提前改写 exam-manifest.json',
       );
+      // 合法 JSON 但单题条目损坏（如 "damaged"）同样在写清单前报 BAD_CANARY_HEALTH、不动清单
+      writeFileSync(
+        join(eMissingKey.libDir, 'data', 'canary-health.json'),
+        JSON.stringify({ schema: 1, suites: { hands: { items: { 'hands-01': 'damaged' } } } }),
+      );
+      assert.throws(
+        () => relabelExam({ suite: 'hands', item: 'hands-01', reviews: relabelFile, env: eMissingKey.env }),
+        (err) => err?.ruleCode === 'BAD_CANARY_HEALTH',
+      );
+      assert.equal(
+        readFileSync(join(eMissingKey.libDir, 'data', 'exam-manifest.json'), 'utf8'),
+        manifestBeforeBadRelabel,
+        '单题条目损坏时 relabelExam 不得提前改写 exam-manifest.json',
+      );
       writeFileSync(join(eMissingKey.libDir, 'data', 'canary-health.json'), healthBeforeBadRelabel);
       const retried = relabelExam({ suite: 'hands', item: 'hands-01', reviews: relabelFile, env: eMissingKey.env });
       assert.equal(retried.status, 'quarantined', '修复体检文件后重试 relabelExam 应成功封存');

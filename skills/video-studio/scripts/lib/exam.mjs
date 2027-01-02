@@ -2164,16 +2164,24 @@ export function relabelExam({ suite: suiteArg, item, reviews, env }) {
       throw new VsError(3, 'BAD_REVIEWS', '须有指纹一致、模型与路由独立的两份复标，手部须标明指根可辨性');
     }
     const hasHealthFile = existsSync(libPaths(lib).canaryHealth);
+    const prevHealthRaw = hasHealthFile ? readFileSync(libPaths(lib).canaryHealth, 'utf8') : null;
     const health = hasHealthFile ? readCanaryHealth(lib) : null;
     const quarantine = labels.some(l => l.has_defect !== target.answer?.has_defect ||
       (suite === 'hands' && !l.visible_roots));
     const reviewedAt = new Date().toISOString();
     assertLockOwner();
-    target.reviews = [...(target.reviews || []), { at: reviewedAt, labels }];
-    target.status = quarantine ? 'quarantined' : 'active';
-    writeManifest(lib, manifest);
-    if (health) {
-      applyRelabelToCanaryHealthData(lib, health, suite, item, { quarantine, at: reviewedAt });
+    const healthUpdated = health
+      ? applyRelabelToCanaryHealthData(lib, health, suite, item, { quarantine, at: reviewedAt })
+      : false;
+    try {
+      target.reviews = [...(target.reviews || []), { at: reviewedAt, labels }];
+      target.status = quarantine ? 'quarantined' : 'active';
+      writeManifest(lib, manifest);
+    } catch (manifestErr) {
+      if (healthUpdated && prevHealthRaw !== null) {
+        try { writeFileSync(libPaths(lib).canaryHealth, prevHealthRaw, 'utf8'); } catch { /* 保留原错 */ }
+      }
+      throw manifestErr;
     }
     return { suite, item, status: target.status };
   });
@@ -2668,6 +2676,21 @@ export function readCanaryHealth(libDir, { required = false } = {}) {
   ) {
     throw new VsError(EXIT_CODES.ERROR, 'BAD_CANARY_HEALTH', `对照题体检记录格式不对（需要 schema=1 与 suites 对象）：${p}`);
   }
+  for (const [suiteName, suiteEntry] of Object.entries(data.suites)) {
+    if (!suiteEntry || typeof suiteEntry !== 'object' || Array.isArray(suiteEntry)) {
+      throw new VsError(EXIT_CODES.ERROR, 'BAD_CANARY_HEALTH', `对照题体检记录考卷节格式不对（${suiteName}）：${p}`);
+    }
+    if (suiteEntry.items !== undefined) {
+      if (!suiteEntry.items || typeof suiteEntry.items !== 'object' || Array.isArray(suiteEntry.items)) {
+        throw new VsError(EXIT_CODES.ERROR, 'BAD_CANARY_HEALTH', `对照题体检记录考卷题库格式不对（${suiteName}.items）：${p}`);
+      }
+      for (const [itemId, itemEntry] of Object.entries(suiteEntry.items)) {
+        if (!itemEntry || typeof itemEntry !== 'object' || Array.isArray(itemEntry)) {
+          throw new VsError(EXIT_CODES.ERROR, 'BAD_CANARY_HEALTH', `对照题体检记录单题条目损坏（${suiteName}/${itemId}）：${p}`);
+        }
+      }
+    }
+  }
   return data;
 }
 
@@ -3113,7 +3136,7 @@ export function recordCanaryObservation({
 
 function applyRelabelToCanaryHealthData(libDir, health, suite, itemId, { quarantine, at }) {
   const entry = health?.suites?.[suite]?.items?.[itemId];
-  if (!entry) return;
+  if (!entry) return false;
   if (quarantine) {
     entry.status = CANARY_STATUS_QUARANTINED;
     entry.paused_at = null;
@@ -3129,6 +3152,7 @@ function applyRelabelToCanaryHealthData(libDir, health, suite, itemId, { quarant
     entry.review = { action: 'resumed', at, source: 'exam_relabel' };
   }
   writeCanaryHealthAtomic(libDir, health);
+  return true;
 }
 
 export function reviewCanaryItem({
@@ -3190,14 +3214,24 @@ export function reviewCanaryItem({
     }
 
     const at = new Date().toISOString();
+    const healthPath = libPaths(libDir).canaryHealth;
+    const prevHealthRaw = existsSync(healthPath) ? readFileSync(healthPath, 'utf8') : null;
     assertLockOwner();
     if (action === 'quarantine') {
-      target.status = 'quarantined';
-      writeManifest(libDir, manifest);
       entry.status = CANARY_STATUS_QUARANTINED;
       entry.paused_at = null;
       entry.paused_reason = null;
       entry.review = { action: 'quarantined', at, session, reason, ...(basis ? { basis } : {}) };
+      writeCanaryHealthAtomic(libDir, health);
+      try {
+        target.status = 'quarantined';
+        writeManifest(libDir, manifest);
+      } catch (manifestErr) {
+        if (prevHealthRaw !== null) {
+          try { writeFileSync(healthPath, prevHealthRaw, 'utf8'); } catch { /* 保留原错 */ }
+        }
+        throw manifestErr;
+      }
     } else {
       entry.status = CANARY_STATUS_ACTIVE;
       entry.paused_at = null;
@@ -3206,8 +3240,8 @@ export function reviewCanaryItem({
       entry.active_since_index = Array.isArray(entry.observations) ? entry.observations.length : 0;
       entry.active_since_keys = dedupeCanaryObservations(entry.observations).map((o) => o.key);
       entry.review = { action: 'resumed', at, session, reason, ...(basis ? { basis } : {}) };
+      writeCanaryHealthAtomic(libDir, health);
     }
-    writeCanaryHealthAtomic(libDir, health);
     return {
       ok: true,
       suite,
