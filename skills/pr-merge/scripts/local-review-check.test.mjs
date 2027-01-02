@@ -238,7 +238,7 @@ function fixture(t, {
   reviewerDispatch = { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '审查' },
   testerDispatch = { role: 'tester', label: 'e2e-42', model_group: 'praise-e2e', initial_task: '测试' },
   batchDispatch = null,
-  authorRoute, authorTitle = '#42-fixture', afterDigest = null, actualReview = {}, actualTest = {}, actualAuthor = {}, assertion = 'assert {"case":"empty input","expected":"400","actual":"400"}',
+  extraAuthors = [], authorRoute, authorTitle = '#42-fixture', afterDigest = null, actualReview = {}, actualTest = {}, actualAuthor = {}, assertion = 'assert {"case":"empty input","expected":"400","actual":"400"}',
   reviewerPmr = null,
   testerPmr = null,
   reviewerExecDevice = null,
@@ -367,6 +367,9 @@ function fixture(t, {
     add.run('tool_result', JSON.stringify({ ok: true, session_id, current_route, phase: session_id === authorId ? 'running' : actorPhase, title: session_id === authorId ? authorTitle : 'worker', pr_status: 'PR ' + repo.split('/')[1] + '#42 draft' }), session_id)
   }
   digest(authorId, 'praise-write-logic', actualAuthor)
+  for (const { session_id, current_route, observed } of extraAuthors) {
+    digest(session_id, 'praise-write-ui', observed ?? current_route)
+  }
   digest(remote ? remoteId : 'review', reviewerDispatch?.model_group ?? 'praise-review-agy', actualReview)
   digest('test', testerDispatch?.initial_task?.includes('praise-handtest') ? 'praise-handtest' : 'praise-e2e', actualTest)
   if (afterDigest) db.exec(afterDigest)
@@ -410,6 +413,9 @@ function writer(t, settings = {}) {
     current_route: settings.authorRoute ?? { harness: 'codex', model: 'gpt-6.3-astra' } }),
   '--reviewer-digest', JSON.stringify({ ok: true, session_id: settings.remote ? settings.remoteId ?? 'remote' : 'review',
     current_route: settings.route ?? { harness: 'acp', model: 'gemini-4-neon' } }))
+  for (const { session_id, current_route } of settings.extraAuthors ?? []) {
+    args.push('--author-digest', JSON.stringify({ ok: true, session_id, current_route }))
+  }
   if (tier === 'full' && settings.omitTester !== true) args.push('--tester', 't')
   if (settings.upstream) args.push('--upstream', settings.upstream)
   if (settings.ceAck) args.push('--ce-ack', settings.ceAck)
@@ -542,7 +548,7 @@ test('反证 error 需要匹配当前 head 的 ce-ack 事件才能写回', async
   assert.match(allowed.writes[0].body.output.summary, /事件 https:\/\/github.com\/PraiseZhu\/ai-workspace\/issues\/393#issuecomment-1/)
 })
 
-test('full 要独立 tester 和真实灰盒退出码，忽略旧口供', async t => {
+function prepareGrayboxTools(t) {
   if (process.platform === 'darwin') {
     const bin = mkdtempSync(join(tmpdir(), 'graybox-tools-'))
     const previous = process.env.PATH
@@ -553,6 +559,10 @@ echo 'add-generic-password -U -a "fixture" -s "Claude Code-doctor-probe" -X "707
 `, { mode: 0o700 })
     process.env.PATH = `${bin}:${previous}`
   }
+}
+
+test('full 要独立 tester 和真实灰盒退出码，忽略旧口供', async t => {
+  prepareGrayboxTools(t)
   const tester = writer(t, { tier: 'full', mutate: "UPDATE orca_workers SET status='idle' WHERE id='t'",
     completions: [{ session: 'test' }], actorPhase: 'finished' })
   assert.equal((await tester.invoke()).conclusion, 'success')
@@ -786,6 +796,41 @@ test('#523 SC2：走了路由但传错档或未避开同框架被拒绝；同侧
     },
   })
   assert.equal((await autoSwitched.invoke()).conclusion, 'success')
+})
+
+test('#1139 主力与追加作者撞车时才认四项完全一致的直接兜底派工', async t => {
+  const route = { harness: 'pi', model: 'deepseek/deepseek-v4.1-flash', effort: 'max', provider_id: 'xd' }
+  const neon = { session_id: 'other', current_route: { harness: 'acp', model: 'gemini-4-neon' } }
+  const reviewerDispatch = { role: 'reviewer', label: 'rev-42', initial_task: '审查',
+    agent: route.harness, model: route.model, provider_id: route.provider_id, effort: route.effort }
+  prepareGrayboxTools(t)
+  const settings = { tier: 'full', route, actualReview: route, reviewerDispatch, extraAuthors: [neon] }
+  const api = writer(t, settings)
+  assert.equal((await api.invoke()).conclusion, 'success')
+  assert.match(api.writes[0].body.output.summary,
+    /路由兜底候选（主力与作者撞车）.*praise-review-agy.*pi.*xd.*deepseek\/deepseek-v4\.1-flash.*max/)
+  for (const patch of [{ agent: 'acp' }, { model: 'unknown' }, { provider_id: 'other' }, { effort: 'high' }, { effort: undefined }]) {
+    const bad = writer(t, { ...settings, reviewerDispatch: { ...reviewerDispatch, ...patch } })
+    await assert.rejects(bad.invoke(), /未走智能路由/)
+    assert.deepEqual(bad.writes, [])
+  }
+  const available = writer(t, { ...settings, extraAuthors: [] })
+  await assert.rejects(available.invoke(), /未走智能路由/)
+  const forged = writer(t, { ...settings, extraAuthors: [{ ...neon, observed: { harness: 'codex', model: 'gpt-other' } }] })
+  await assert.rejects(forged.invoke(), /与宿主实际来源不符/)
+  const switched = writer(t, { ...settings, actualReview: { ...route, effort: 'high' } })
+  await assert.rejects(switched.invoke(), /与宿主实际来源不符/)
+})
+
+test('#1139 对每位作者独立核对，指出冲突作者序号', async t => {
+  for (const [current_route, error] of [
+    [{ harness: 'codex', model: 'gemini-4-neon' }, /作者.*2.*model 相同/],
+    [{ harness: 'acp', model: 'other' }, /作者.*2.*harness 相同/],
+  ]) {
+    const api = writer(t, { extraAuthors: [{ session_id: 'other', current_route }] })
+    await assert.rejects(api.invoke(), error)
+    assert.deepEqual(api.writes, [])
+  }
 })
 
 test('#664 深审兜底能写回，同模型或同运行工具仍拒绝写回', async t => {

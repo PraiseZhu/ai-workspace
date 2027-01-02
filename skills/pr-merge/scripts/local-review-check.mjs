@@ -1,5 +1,5 @@
 import { hasCompletedReport, verifySource, workerAddress } from './local-review-check-source.mjs'
-import { assertIndependent, digestRoute } from '../../approve-exec/scripts/lib/seat-check.mjs'
+import { assertIndependent, digestRoute, seat } from '../../approve-exec/scripts/lib/seat-check.mjs'
 import { interruptibleExec, sweepTemporary } from '../../approve-exec/scripts/verify-pr.mjs'
 import { isMain } from '../../approve-exec/scripts/lib/common.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -9,7 +9,7 @@ import { homedir, tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { livePull, pullQuery, reviewBinding, computeReviewRoute, HANDTEST_ROUTE, TEST_ROUTE } from './review-packets.mjs'
 import { sign } from 'node:crypto'
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { appDefinition, getInstallationToken, INSTALLATION_OWNERS } from '../../approve-exec/scripts/lib/app-token.mjs'
 import { ghEnvFor, personalGhEnv } from '../../approve-exec/scripts/lib/github.mjs'
@@ -32,8 +32,14 @@ function parseArgs([action, ...args]) {
     : ['repo', 'pr', 'head', 'tier', 'reviewer', 'tester', 'ce-ack', 'upstream', 'author-digest', 'reviewer-digest', 'tester-digest', 'user-override-quote', 'user-override-at', 'user-override-role']
   if (!['read', 'write'].includes(action)) throw new Error('用法：read|write --repo <owner/repo> --pr <号>')
   const options = {}
+  const extraAuthors = []
   for (let index = 0; index < args.length; index += 2) {
     const key = args[index].slice(2)
+    // 第一份仍绑定派工报告、决定审查阶梯。追加回执只能参与冲突核对。
+    if (args[index] === '--author-digest' && key in options && args[index + 1]) {
+      extraAuthors.push(args[index + 1])
+      continue
+    }
     if (!args[index].startsWith('--') || !allowed.includes(key) || key in options || !args[index + 1]) {
       throw new Error('参数无效；write 另需 --head <sha> --tier <single|full> 和 --reviewer <worker id>')
     }
@@ -58,7 +64,7 @@ function parseArgs([action, ...args]) {
     : null
   const upstream = options.upstream?.split(',') ?? null
   if (upstream && !upstream.every(sha => SHA.test(sha))) throw new Error('上游版本必须为逗号分隔的完整提交')
-  return { action, ...options, userOverride, upstream }
+  return { action, ...options, userOverride, upstream, extraAuthors }
 }
 
 const hasInstalledOwner = (owner) => INSTALLATION_OWNERS.some((item) => item.toLowerCase() === String(owner ?? '').toLowerCase())
@@ -342,6 +348,7 @@ function extractWorkerDispatches(rawContent) {
     role: String(w?.role ?? '').trim(),
     label: String(w?.label ?? '').trim(),
     model_group: String(w?.model_group ?? '').trim(),
+    effort: w?.effort,
     agent: String(w?.agent ?? '').trim(),
     provider: String(w?.provider_id ?? '').trim(),
     model: String(w?.model ?? '').trim(),
@@ -519,7 +526,22 @@ function findMissingRouteException(message, expectedRoutes) {
   return null
 }
 
-export function verifyWorkerRoute({ db, worker, role, expectedRoutes, exactRoutes = expectedRoutes, userOverride }) {
+function configuredFallback(item, expectedRoutes, authors) {
+  const { routes } = JSON.parse(readFileSync(new URL('../../../sync/model-groups.routes.json', import.meta.url), 'utf8'))
+  for (const id of expectedRoutes) {
+    const candidates = routes.find(r => r.id === id)?.candidates ?? []
+    const match = candidates.find(c => c.tier === 'fallback' && c.agentKind === item.agent &&
+      c.providerId === item.provider && c.model === item.model && c.effort && c.effort === item.effort)
+    if (!match) continue
+    const primary = candidates.filter(c => c.tier !== 'fallback')
+    if (primary.length && primary.every(c => {
+      const main = seat({ harness: c.agentKind, model: c.model })
+      return authors.some(a => a.model === main.model || a.harness === main.harness)
+    })) return { mode: 'configured_fallback', route: id, candidate: match }
+  }
+}
+
+export function verifyWorkerRoute({ db, worker, role, authors = [], expectedRoutes, exactRoutes = expectedRoutes, userOverride }) {
   const roleLabel = role === 'reviewer' ? '审查员' : '测试员'
   const expectedText = expectedRoutes.join(' 或 ')
   const item = findWorkerDispatch(db, worker, role)
@@ -540,6 +562,10 @@ export function verifyWorkerRoute({ db, worker, role, expectedRoutes, exactRoute
   const fallback = findMissingRouteException(item.message, exactRoutes)
   if (isRemote && fallback) {
     return { mode: 'remote_missing_route', route: fallback.routeId, targetDevice: fallback.device }
+  }
+  if (role === 'reviewer' && authors.length) {
+    const configured = configuredFallback(item, expectedRoutes, authors)
+    if (configured) return configured
   }
   const actualDesc = item.model ? `直接指定型号 ${item.model}` : '未传 model_group'
   const copyHint = exactRoutes.map((r) => `跨机缺路由：<目标机> 无 ${r}`).join(' 或 ')
@@ -603,9 +629,15 @@ function workerReport(db, id, role, head, receipts, routeContext) {
     throw new Error(role + ' 回报与派工作者、PR 或当前 head 不匹配')
   }
   if (role === 'reviewer') {
-    const author = digestRoute(receipts['author-digest'], '作者')
     const reviewer = digestRoute(receipts['reviewer-digest'], '审查员', workerAddress(worker))
-    assertIndependent(author, reviewer)
+    routeContext.authors.forEach((author, index) => {
+      try {
+        assertIndependent(author, reviewer)
+      } catch (error) {
+        if (routeContext.authors.length === 1) throw error
+        throw new Error(`作者 #${index + 1}：${error.message}`, { cause: error })
+      }
+    })
   }
   const expectedRoutes = role === 'reviewer'
     ? allowedReviewRoutes(routeContext.expectedReviewRoute)
@@ -621,6 +653,7 @@ function workerReport(db, id, role, head, receipts, routeContext) {
     role,
     expectedRoutes,
     exactRoutes,
+    authors: routeContext.authors,
     userOverride: overrideForRole,
   })
   if (role === 'tester') {
@@ -634,7 +667,22 @@ function workerReport(db, id, role, head, receipts, routeContext) {
       throw new Error('tester 缺少通过的实测断言')
     }
   }
-  const source = verifySource(db, worker, receipts, { ...route, route: route.route ?? exactRoutes[0] }, position, parseToolResultPayload)
+  const checkedRoute = { ...route, route: route.route ?? exactRoutes[0] }
+  // 直接派工还要绑定实际执行的候选，防止派工后切回同组其他型号或强度。
+  if (route.mode === 'configured_fallback') {
+    const { agentKind, providerId, model, effort } = route.candidate
+    const digest = JSON.parse(receipts['reviewer-digest'])
+    const actual = digest.current_route
+    if (actual.harness !== agentKind || actual.model !== model ||
+        (actual.provider_id ?? providerId) !== providerId || (actual.effort ?? effort) !== effort) {
+      throw new Error('兜底候选与审查员回执不符')
+    }
+    digest.current_route = { ...actual, provider_id: providerId, effort }
+    receipts = { ...receipts, 'reviewer-digest': JSON.stringify(digest) }
+  }
+  const raws = role === 'reviewer' ? [receipts['author-digest'], ...receipts.extraAuthors] : [receipts['author-digest']]
+  const source = JSON.stringify(raws.map(raw => verifySource(db, worker,
+    { ...receipts, 'author-digest': raw }, checkedRoute, position, parseToolResultPayload)))
   return { sessions: [local, remote].filter(Boolean), route, source, lead }
 }
 
@@ -845,6 +893,10 @@ async function hasGreenCiWithApp(get, repoPath, head) {
 
 function formatRouteLine(label, route) {
   if (!route) return null
+  if (route.mode === 'configured_fallback') {
+    const { agentKind, providerId, model, effort } = route.candidate
+    return `${label}：路由兜底候选（主力与作者撞车） ${route.route}（${agentKind} / ${providerId} / ${model} / ${effort}）`
+  }
   if (route.mode === 'remote_missing_route') {
     return `${label}：跨机缺路由（${route.targetDevice} 无 ${route.route}）`
   }
@@ -902,7 +954,8 @@ export async function main(argv = process.argv.slice(2), {
       throw new Error('full 缺独立 --tester')
     }
   }
-  const routeContext = { sources: new Map(), expectedReviewRoute: routeInfo.review_route, userOverride }
+  const authors = [author, ...args.extraAuthors.map((raw, i) => digestRoute(raw, `作者 #${i + 2}`))]
+  const routeContext = { authors, sources: new Map(), expectedReviewRoute: routeInfo.review_route, userOverride }
   checkWorkers(args, dbDirs, routeContext)
   const commands = await runChecks({ ...args, regression, ceAck: ack }, base, repoDir, verifyScript)
   const workerRoutes = checkWorkers(args, dbDirs, routeContext)
