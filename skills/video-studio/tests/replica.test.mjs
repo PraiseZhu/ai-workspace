@@ -2599,6 +2599,7 @@ test('SC1 --input 片外输入（#1144）：跑第一步前复制进 .replica-in
     ['nested-replica-path', (r) => { r.inputs[0].replica_path = `${REPLICA_INPUTS_DIR}/sub/delivery-plan.json`; }, /replica_path/],
     ['missing-sha256', (r) => { delete r.inputs[0].sha256; }, /SHA-256/],
     ['invalid-sha256', (r) => { r.inputs[0].sha256 = 'not-a-sha'; }, /SHA-256/],
+    ['array-sha256', (r) => { r.inputs[0].sha256 = [r.inputs[0].sha256]; }, /SHA-256/],
     ['missing-bytes', (r) => { delete r.inputs[0].bytes; }, /bytes/],
     ['duplicate-replica-path', (r) => { r.inputs[1].replica_path = r.inputs[0].replica_path; }, /重复/],
     ['missing-inputs-array', (r) => { delete r.inputs; }, /inputs/],
@@ -2613,6 +2614,35 @@ test('SC1 --input 片外输入（#1144）：跑第一步前复制进 .replica-in
     assert.equal(v.exitCode, 2, `篡改用例 ${name} 必须退出 2，实际 ${v.exitCode}`);
     assert.ok(v.reasons.some((msg) => pattern.test(msg)), `篡改用例 ${name} 缺少期望原因：${JSON.stringify(v.reasons)}`);
   }
+  // 1d. 末尾带空格的文件名保留原路径复制，不因 trim() 误复制旁边无空格同名文件
+  const plainFile = join(extDir, 'spaced.json');
+  const trailingSpaceFile = join(extDir, 'spaced.json ');
+  writeFileSync(plainFile, '1', 'utf8');
+  writeFileSync(trailingSpaceFile, '22', 'utf8');
+  const trailingSha = sha256File(trailingSpaceFile);
+  const trailingRun = runReplica(fx.filmDir, {
+    plan: {
+      steps: [
+        {
+          id: 'probe-trailing-space',
+          argv: [`${REPLICA_INPUTS_DIR}/spaced.json `, '2', trailingSha],
+          expect_exit: 0,
+        },
+      ],
+    },
+    inputs: [trailingSpaceFile],
+    vsBin: probeStub,
+    reportPath: join(dir, 'trailing-space-report.json'),
+    repoRoot: repoDir,
+    scriptsDir,
+    env,
+  });
+  assert.equal(trailingRun.exitCode, 0, JSON.stringify(trailingRun.report.failure_reasons));
+  assert.equal(trailingRun.report.inputs.length, 1);
+  assert.equal(trailingRun.report.inputs[0].source_path, realpathSync(trailingSpaceFile));
+  assert.equal(trailingRun.report.inputs[0].replica_path, `${REPLICA_INPUTS_DIR}/spaced.json `);
+  assert.equal(trailingRun.report.inputs[0].bytes, 2);
+  assert.equal(trailingRun.report.inputs[0].sha256, trailingSha);
 });
 
 test('SC2 --input 拒收与红线（#1144）：缺文件/目录/软链/重名/覆盖片内原有文件均在第一步前拒收并清净；STEP_PATH_FORBIDDEN 不放宽；无 --input 兼容', (t) => {
@@ -2657,23 +2687,52 @@ test('SC2 --input 拒收与红线（#1144）：缺文件/目录/软链/重名/�
   t.after(() => rmSync(isolatedTmp, { recursive: true, force: true }));
   const tmpEnv = { ...env, TMPDIR: isolatedTmp };
 
-  const assertRejectedBeforeStep1 = (label, extraArgs, expectedCode) => {
-    const res = runCli(
+  // 正对照：接入 markerStub 且输入合法时，第一步确实会写出 stepMarker
+  const markerControl = runReplica(fx.filmDir, {
+    plan: { steps: [{ id: 'control', argv: ['probe'], expect_exit: 0 }] },
+    inputs: [validA],
+    vsBin: markerStub,
+    reportPath: join(dir, 'marker-control-report.json'),
+    repoRoot: repoDir,
+    scriptsDir,
+    env: tmpEnv,
+  });
+  assert.equal(markerControl.exitCode, 0, JSON.stringify(markerControl.report.failure_reasons));
+  assert.equal(existsSync(stepMarker), true, '正对照：合法输入下第一步必须实际写出 stepMarker');
+  rmSync(stepMarker, { force: true });
+  assert.deepEqual(readdirSync(isolatedTmp), []);
+
+  const assertRejectedBeforeStep1 = (label, extraArgs, rawInputs, expectedCode) => {
+    const cliRes = runCli(
       ['replica', 'run', '--film', fx.filmDir, '--plan', safePlan, ...extraArgs, '--json'],
       tmpEnv,
     );
-    assert.notEqual(res.status, 0, `${label} 必须退出非 0，实际 stdout=${res.stdout}`);
-    assert.equal(res.json?.code, expectedCode, `${label} 错误码应为 ${expectedCode}，实际 ${res.stdout}`);
+    assert.notEqual(cliRes.status, 0, `${label}（CLI）必须退出非 0，实际 stdout=${cliRes.stdout}`);
+    assert.equal(cliRes.json?.code, expectedCode, `${label}（CLI）错误码应为 ${expectedCode}，实际 ${cliRes.stdout}`);
+    assert.equal(cliRes.json?.report, undefined, `${label}（CLI）拒收时不应生成执行报告`);
+    assert.deepEqual(readdirSync(isolatedTmp), [], `${label}（CLI）拒收后临时目录必须清净`);
+
+    assert.throws(
+      () =>
+        runReplica(fx.filmDir, {
+          plan: { steps: [{ id: 'never', argv: ['probe'], expect_exit: 0 }] },
+          inputs: rawInputs,
+          vsBin: markerStub,
+          env: tmpEnv,
+        }),
+      (err) => err?.ruleCode === expectedCode,
+      `${label}（runReplica）必须抛出 ${expectedCode}`,
+    );
     assert.equal(existsSync(stepMarker), false, `${label} 不得执行第一步`);
     assert.deepEqual(readdirSync(isolatedTmp), [], `${label} 拒收后临时目录必须清净`);
   };
 
-  assertRejectedBeforeStep1('不存在文件', ['--input', join(extDir, 'missing.json')], 'INPUT_NOT_FOUND');
-  assertRejectedBeforeStep1('目录输入', ['--input', subDir], 'INPUT_NOT_FILE');
-  assertRejectedBeforeStep1('有效软链', ['--input', symlinkToFile], 'INPUT_SYMLINK_FORBIDDEN');
-  assertRejectedBeforeStep1('失效软链', ['--input', danglingSymlink], 'INPUT_SYMLINK_FORBIDDEN');
-  assertRejectedBeforeStep1('同名输入', ['--input', validA, '--input', dupNameB], 'DUPLICATE_INPUT_NAME');
-  assertRejectedBeforeStep1('空参数输入', ['--input='], 'INVALID_INPUT');
+  assertRejectedBeforeStep1('不存在文件', ['--input', join(extDir, 'missing.json')], [join(extDir, 'missing.json')], 'INPUT_NOT_FOUND');
+  assertRejectedBeforeStep1('目录输入', ['--input', subDir], [subDir], 'INPUT_NOT_FILE');
+  assertRejectedBeforeStep1('有效软链', ['--input', symlinkToFile], [symlinkToFile], 'INPUT_SYMLINK_FORBIDDEN');
+  assertRejectedBeforeStep1('失效软链', ['--input', danglingSymlink], [danglingSymlink], 'INPUT_SYMLINK_FORBIDDEN');
+  assertRejectedBeforeStep1('同名输入', ['--input', validA, '--input', dupNameB], [validA, dupNameB], 'DUPLICATE_INPUT_NAME');
+  assertRejectedBeforeStep1('空参数输入', ['--input='], [''], 'INVALID_INPUT');
 
   // 与复制品内片子原有文件冲突（场景 1：片子里已有 .replica-inputs/source.json；场景 2：片子里已有同名普通文件 .replica-inputs）
   const filmWithExistingInput = join(dir, 'film-collision-file');
