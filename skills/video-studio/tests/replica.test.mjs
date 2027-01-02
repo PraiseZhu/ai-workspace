@@ -2687,7 +2687,37 @@ test('SC2 --input 拒收与红线（#1144）：缺文件/目录/软链/重名/�
   t.after(() => rmSync(isolatedTmp, { recursive: true, force: true }));
   const tmpEnv = { ...env, TMPDIR: isolatedTmp };
 
-  // 正对照：接入 markerStub 且输入合法时，第一步确实会写出 stepMarker
+  // 子进程临时目录正对照：确认带 TMPDIR=isolatedTmp 的子进程实际将快照与复制品根目录都建在 isolatedTmp 内
+  const cliTmpControl = runCli(
+    [
+      'replica',
+      'run',
+      '--film',
+      fx.filmDir,
+      '--plan',
+      safePlan,
+      '--input',
+      validA,
+      '--report',
+      join(dir, 'cli-tmp-control.json'),
+      '--json',
+    ],
+    tmpEnv,
+  );
+  assert.equal(cliTmpControl.status, 0, `子进程正对照应退出 0：${cliTmpControl.stdout}\n${cliTmpControl.stderr}`);
+  assert.equal(
+    isInside(cliTmpControl.json.report.snapshot.path, isolatedTmp),
+    true,
+    `正对照：快照根目录必须落在 isolatedTmp 内（actual=${cliTmpControl.json.report.snapshot.path}）`,
+  );
+  assert.equal(
+    isInside(cliTmpControl.json.report.copy.path, isolatedTmp),
+    true,
+    `正对照：复制品根目录必须落在 isolatedTmp 内（actual=${cliTmpControl.json.report.copy.path}）`,
+  );
+  assert.deepEqual(readdirSync(isolatedTmp), [], '正对照：子进程结束后 isolatedTmp 必须清净');
+
+  // 步骤执行正对照：接入 markerStub 且输入合法时，第一步确实会写出 stepMarker
   const markerControl = runReplica(fx.filmDir, {
     plan: { steps: [{ id: 'control', argv: ['probe'], expect_exit: 0 }] },
     inputs: [validA],
@@ -2700,7 +2730,6 @@ test('SC2 --input 拒收与红线（#1144）：缺文件/目录/软链/重名/�
   assert.equal(markerControl.exitCode, 0, JSON.stringify(markerControl.report.failure_reasons));
   assert.equal(existsSync(stepMarker), true, '正对照：合法输入下第一步必须实际写出 stepMarker');
   rmSync(stepMarker, { force: true });
-  assert.deepEqual(readdirSync(isolatedTmp), []);
 
   const assertRejectedBeforeStep1 = (label, extraArgs, rawInputs, expectedCode) => {
     const cliRes = runCli(
@@ -2724,7 +2753,6 @@ test('SC2 --input 拒收与红线（#1144）：缺文件/目录/软链/重名/�
       `${label}（runReplica）必须抛出 ${expectedCode}`,
     );
     assert.equal(existsSync(stepMarker), false, `${label} 不得执行第一步`);
-    assert.deepEqual(readdirSync(isolatedTmp), [], `${label} 拒收后临时目录必须清净`);
   };
 
   assertRejectedBeforeStep1('不存在文件', ['--input', join(extDir, 'missing.json')], [join(extDir, 'missing.json')], 'INPUT_NOT_FOUND');
@@ -2740,6 +2768,13 @@ test('SC2 --input 拒收与红线（#1144）：缺文件/目录/软链/重名/�
   mkdirSync(join(filmWithExistingInput, REPLICA_INPUTS_DIR), { recursive: true });
   writeFileSync(join(filmWithExistingInput, REPLICA_INPUTS_DIR, 'source.json'), 'existing\n', 'utf8');
   const beforeCollisionFilm1 = snapshot(filmWithExistingInput);
+  const collisionCli1 = runCli(
+    ['replica', 'run', '--film', filmWithExistingInput, '--plan', safePlan, '--input', validA, '--json'],
+    tmpEnv,
+  );
+  assert.equal(collisionCli1.status, 3, `覆盖片子原有文件（CLI）必须退出 3：${collisionCli1.stdout}`);
+  assert.equal(collisionCli1.json?.code, 'INPUT_COLLISION');
+  assert.deepEqual(readdirSync(isolatedTmp), [], '覆盖片子原有文件（CLI）后临时目录必须清净');
   assert.throws(
     () =>
       runReplica(filmWithExistingInput, {
@@ -2752,13 +2787,19 @@ test('SC2 --input 拒收与红线（#1144）：缺文件/目录/软链/重名/�
     '覆盖片子原有 .replica-inputs/source.json 必须报 INPUT_COLLISION',
   );
   assert.equal(existsSync(stepMarker), false);
-  assert.deepEqual(readdirSync(isolatedTmp), []);
   assert.equal(diffSnapshots(beforeCollisionFilm1, snapshot(filmWithExistingInput)).identical, true);
 
   const filmWithBlockingFile = join(dir, 'film-collision-dir');
   cpSync(fx.filmDir, filmWithBlockingFile, { recursive: true });
   writeFileSync(join(filmWithBlockingFile, REPLICA_INPUTS_DIR), 'not-a-dir\n', 'utf8');
   const beforeCollisionFilm2 = snapshot(filmWithBlockingFile);
+  const collisionCli2 = runCli(
+    ['replica', 'run', '--film', filmWithBlockingFile, '--plan', safePlan, '--input', validA, '--json'],
+    tmpEnv,
+  );
+  assert.equal(collisionCli2.status, 3, `片子已有同名普通文件 .replica-inputs（CLI）必须退出 3：${collisionCli2.stdout}`);
+  assert.equal(collisionCli2.json?.code, 'INPUT_COLLISION');
+  assert.deepEqual(readdirSync(isolatedTmp), [], '片子已有同名普通文件 .replica-inputs（CLI）后临时目录必须清净');
   assert.throws(
     () =>
       runReplica(filmWithBlockingFile, {
@@ -2771,10 +2812,9 @@ test('SC2 --input 拒收与红线（#1144）：缺文件/目录/软链/重名/�
     '片子已有同名普通文件 .replica-inputs 时必须报 INPUT_COLLISION',
   );
   assert.equal(existsSync(stepMarker), false);
-  assert.deepEqual(readdirSync(isolatedTmp), []);
   assert.equal(diffSnapshots(beforeCollisionFilm2, snapshot(filmWithBlockingFile)).identical, true);
 
-  // 大小写不敏感文件系统（如 macOS APFS）上不同大小写同名文件在落盘阶段也必须拒收且清净临时目录
+  // 大小写不敏感文件系统（如 macOS APFS）上不同大小写同名文件在落盘阶段也必须拒收且清净临时目录（子进程传 tmpEnv，确保 os.tmpdir() 落在 isolatedTmp）
   const probeCaseA = join(isolatedTmp, 'CaseProbe.tmp');
   writeFileSync(probeCaseA, 'x', 'utf8');
   const isCaseInsensitiveFs = existsSync(join(isolatedTmp, 'caseprobe.tmp'));
@@ -2784,6 +2824,13 @@ test('SC2 --input 拒收与红线（#1144）：缺文件/目录/软链/重名/�
     const caseLower = join(extDir2, 'mixedcase.json');
     writeFileSync(caseUpper, '{"case":"upper"}\n', 'utf8');
     writeFileSync(caseLower, '{"case":"lower"}\n', 'utf8');
+    const apfsCli = runCli(
+      ['replica', 'run', '--film', fx.filmDir, '--plan', safePlan, '--input', caseUpper, '--input', caseLower, '--json'],
+      tmpEnv,
+    );
+    assert.equal(apfsCli.status, 3, `APFS 大小写冲突（CLI）必须退出 3：${apfsCli.stdout}`);
+    assert.equal(apfsCli.json?.code, 'INPUT_COLLISION');
+    assert.deepEqual(readdirSync(isolatedTmp), [], '落盘阶段冲突后子进程快照与复制品临时目录必须清净');
     assert.throws(
       () =>
         runReplica(fx.filmDir, {
@@ -2796,7 +2843,6 @@ test('SC2 --input 拒收与红线（#1144）：缺文件/目录/软链/重名/�
       '大小写不敏感文件系统上同名冲突必须在落盘前报 INPUT_COLLISION',
     );
     assert.equal(existsSync(stepMarker), false);
-    assert.deepEqual(readdirSync(isolatedTmp), [], '落盘阶段冲突后快照与复制品临时目录必须清净');
   }
 
   // 红线：即使带了 --input，步骤参数用片外绝对路径或 .. 越界仍报 STEP_PATH_FORBIDDEN
