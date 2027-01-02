@@ -3266,29 +3266,67 @@ export function replayCanaryHealth({
     throw new VsError(EXIT_CODES.ERROR, 'INVALID_TIME_WINDOW', `since (${since}) 必须早于 until (${until})`);
   }
 
-  const keysByPack = collectKeyFilesByPack(join(qcKeysDir(libDir), filmKey(dir)));
-  const allRecords = collectFilmVisionRecords(dir);
   const targetFilm = film.codename || null;
-  const packIdsInFilm = new Set(keysByPack.keys());
 
-  const resetFilmScopeInHealth = (health) => {
-    const belongsToReconstructableTargetFilmPack = (obs) => {
-      if (!obs || typeof obs !== 'object') return true;
-      if (typeof obs.film === 'string' && obs.film.trim() && (targetFilm === null || obs.film.trim() !== targetFilm)) {
-        return false;
+  const resetFilmScopeInHealth = (health, keysByPack, allRecords) => {
+    const reconstructableObsKeys = new Set();
+    const reconstructableUnattrKeys = new Set();
+    for (const { record } of allRecords) {
+      const key = record?.pack_id ? keysByPack.get(record.pack_id) : null;
+      if (!key?.canary?.suite || !key?.canary?.exam_item) continue;
+      const outcome = record.canary;
+      if (outcome !== 'caught' && outcome !== 'missed') continue;
+      if (outcome === 'missed' && (!Array.isArray(record.reasons) || !record.reasons.includes('CANARY_MISSED'))) {
+        continue;
       }
-      return typeof obs.pack_id === 'string' && packIdsInFilm.has(obs.pack_id);
+      const suite = normalizeSuiteName(key.canary.suite);
+      const itemId = String(key.canary.exam_item).trim();
+      const sessionId = extractCanarySessionId(record);
+      const packId = typeof record.pack_id === 'string' && record.pack_id.trim() ? record.pack_id.trim() : null;
+      if (sessionId) {
+        const dedupKey = packId ? `${sessionId}::${packId}` : sessionId;
+        reconstructableObsKeys.add(`${suite}\0${itemId}\0${dedupKey}`);
+      } else {
+        const recordedAt = typeof record.recorded_at === 'string' && record.recorded_at.trim() ? record.recorded_at.trim() : '';
+        const seqPart = record.seq !== undefined && record.seq !== null ? String(record.seq) : recordedAt;
+        const unattrKey = packId ? `pack:${packId}::${seqPart}` : `anon:${seqPart}::${outcome}`;
+        reconstructableUnattrKeys.add(`${suite}\0${itemId}\0${unattrKey}`);
+      }
+    }
+
+    const matchesFilmScope = (obs) => {
+      if (typeof obs.film === 'string' && obs.film.trim()) {
+        return targetFilm !== null && obs.film.trim() === targetFilm;
+      }
+      return true;
     };
 
-    for (const [, suiteEntry] of Object.entries(health.suites || {})) {
+    const isReconstructableObs = (suiteName, itemId, obs) => {
+      if (!obs || typeof obs !== 'object') return true;
+      if (!matchesFilmScope(obs)) return false;
+      const sid = normalizeSessionRef(obs.session_id);
+      const packId = typeof obs.pack_id === 'string' && obs.pack_id.trim() ? obs.pack_id.trim() : null;
+      const obsKey = typeof obs.key === 'string' && obs.key.trim()
+        ? obs.key.trim()
+        : (sid ? (packId ? `${sid}::${packId}` : sid) : '');
+      return Boolean(obsKey) && reconstructableObsKeys.has(`${suiteName}\0${itemId}\0${obsKey}`);
+    };
+
+    const isReconstructableUnattr = (suiteName, itemId, u) => {
+      if (!u || typeof u !== 'object') return true;
+      if (!matchesFilmScope(u)) return false;
+      return typeof u.key === 'string' && reconstructableUnattrKeys.has(`${suiteName}\0${itemId}\0${u.key}`);
+    };
+
+    for (const [suiteName, suiteEntry] of Object.entries(health.suites || {})) {
       const itemsObj = suiteEntry?.items;
       if (!itemsObj || typeof itemsObj !== 'object') continue;
       for (const [itemId, entry] of Object.entries(itemsObj)) {
         if (!entry || typeof entry !== 'object') continue;
         const prevObs = Array.isArray(entry.observations) ? entry.observations : [];
-        const keptObs = prevObs.filter((obs) => !belongsToReconstructableTargetFilmPack(obs));
+        const keptObs = prevObs.filter((obs) => !isReconstructableObs(suiteName, itemId, obs));
         const prevUnattr = Array.isArray(entry.unattributed_observations) ? entry.unattributed_observations : [];
-        const keptUnattr = prevUnattr.filter((u) => !belongsToReconstructableTargetFilmPack(u));
+        const keptUnattr = prevUnattr.filter((u) => !isReconstructableUnattr(suiteName, itemId, u));
 
         entry.observations = keptObs;
         entry.unattributed_observations = keptUnattr;
@@ -3331,7 +3369,9 @@ export function replayCanaryHealth({
   };
 
   const runReplay = (health) => {
-    if (reset) resetFilmScopeInHealth(health);
+    const keysByPack = collectKeyFilesByPack(join(qcKeysDir(libDir), filmKey(dir)));
+    const allRecords = collectFilmVisionRecords(dir);
+    if (reset) resetFilmScopeInHealth(health, keysByPack, allRecords);
     let recordsScanned = 0;
     let observationsMatched = 0;
     let observationsAdded = 0;

@@ -1013,6 +1013,28 @@ test('审测回归：单片 --reset 保留其他片与主控恢复窗口；--res
       assert.equal(mismatchReset.unmatched_pack_records, 3);
       assert.equal(mismatchReset.suites.hands.by_item['hands-02'].missed, 3, '缺键包原统计必须保留');
       assert.equal(mismatchReset.suites.hands.by_item['hands-02'].paused, true, '缺键包不得未经复核解除停抽');
+
+      // 恢复 key.json 但截断 vision-records.jsonl 只剩前 2 条（或删除该文件），再跑 --reset：不得丢掉第 3 条观测或解除停抽
+      writeFileSync(
+        join(mkKeysRoot, 'S01', 'v1', 'key.json'),
+        JSON.stringify({
+          schema: 1,
+          pack_id: 'mk-pack-1',
+          shot: 'S01',
+          attempt: 1,
+          canary: { item_id: 'P01', suite: 'hands', exam_item: 'hands-02', defect: 'hands_count' },
+        }),
+      );
+      writeFileSync(
+        join(eMissingKey.filmDir, 'qc', 'S01', 'v1', 'vision-records.jsonl'),
+        `${[
+          { seq: 1, pack_id: 'mk-pack-1', route: 'video-qc-b', verifier_session: 'mk-s1', canary: 'missed', valid: false, reasons: ['CANARY_MISSED'], recorded_at: '2026-12-30T10:00:00.000Z' },
+          { seq: 2, pack_id: 'mk-pack-1', route: 'video-qc-b', verifier_session: 'mk-s2', canary: 'missed', valid: false, reasons: ['CANARY_MISSED'], recorded_at: '2026-12-30T10:01:00.000Z' },
+        ].map((r) => JSON.stringify(r)).join('\n')}\n`,
+      );
+      const partialReset = replayCanaryHealth({ filmDir: eMissingKey.filmDir, libDir: eMissingKey.libDir, reset: true });
+      assert.equal(partialReset.suites.hands.by_item['hands-02'].missed, 3, '残缺 vision-records.jsonl 不得抹除未出现在文件中的已登记漏检');
+      assert.equal(partialReset.suites.hands.by_item['hands-02'].paused, true, '残缺历史重放不得解除已有停抽');
     } finally {
       eMissingKey.cleanup();
     }
