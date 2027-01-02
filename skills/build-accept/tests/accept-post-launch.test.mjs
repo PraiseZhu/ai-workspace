@@ -681,3 +681,73 @@ test('引用总单不会排除当前 PR，旧回执里的零输入与离线不�
     }
   }
 });
+
+test('#1151 到期无样本只允许按上一轮同项结论关单，首轮运行仍待核', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'accept-expired-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fixture = join(dir, 'gh.json');
+  const result = join(dir, 'result.json');
+  const pending = { id: 'SC1', result: '上线后核', check_at: '2026-12-15T10:00:00+08:00',
+    check_how: '查运行记录', rehearse_how: '观察自然样本', evidence: '等待自然样本' };
+  const pass = { id: 'SC1', result: '通过', evidence: '沿用已有结论', expired_unverified: ['通知', '交接'] };
+  function run(row, prior = pending) {
+    const f = makeParentFixture({ scLines: ['- [ ] SC1 首轮运行效果。验证：github-live'] });
+    const input = { revision: inspect(f.gh, root).revision, closeout_schema: 1, closeout: fullCloseout() };
+    if (prior) apply(f.gh, root, { ...input, sc: [prior] }, f.writer);
+    writeFileSync(fixture, JSON.stringify(Object.fromEntries(Object.entries(f.responses).map(([p, v]) => ['api ' + p, v]))));
+    writeFileSync(result, JSON.stringify({ ...input, sc: [row] }));
+    return spawnSync(process.execPath, [acceptScript, root, '--apply', result, '--gh-fixture', fixture], { encoding: 'utf8' });
+  }
+  const ok = run(pass);
+  assert.equal(ok.status, 0, ok.stderr);
+  const after = JSON.parse(readFileSync(fixture, 'utf8'));
+  assert.equal(after['api ' + rootPath].state, 'closed');
+  assert.match(after[`api ${rootPath}/comments?per_page=100&page=1`].at(-1).body,
+    /^- SC1 通过.*到期未取证：通知、交接.*上线后核不演练，到期无样本按已有结论关单/m);
+  const [record] = JSON.parse(ok.stdout).runtime;
+  assert.equal(record.pr, prRef);
+  assert.equal(record.effect, false);
+  assert.match(record.status, /待核/);
+
+  const retry = spawnSync(process.execPath, [acceptScript, root, '--apply', result, '--gh-fixture', fixture], { encoding: 'utf8' });
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(fixture, 'utf8')), after);
+
+  const future = new Date(Date.now() + 3600000).toISOString();
+  for (const [row, prior] of [[pass, null], [pass, { ...pending, check_at: future }],
+    [{ ...pass, expired_unverified: [] }], [{ ...pass, expired_unverified: ['通知', ' '] }],
+    [{ ...pending, expired_unverified: ['通知'] }], [{ ...pass, expired_unverified: undefined }]]) {
+    const failed = run(row, prior);
+    assert.equal(failed.status, 2, failed.stderr);
+    assert.match(failed.stderr, row.expired_unverified ? /expired_unverified/ : /首轮运行效果待核/);
+    assert.equal(JSON.parse(readFileSync(fixture, 'utf8'))['api ' + rootPath].state, 'open');
+  }
+});
+
+test('#1151 分批到期只沿用上轮已核准的原行，普通通过行不能新增未取证项', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(now) });
+  const f = makeParentFixture({ scLines: [
+    '- [ ] SC1 首轮运行通知。验证：github-live',
+    '- [ ] SC2 首轮运行交接。验证：github-live',
+    '- [ ] SC3 文档核对。验证：unit',
+  ] });
+  const input = { revision: inspect(f.gh, root).revision, closeout_schema: 1, closeout: fullCloseout() };
+  const pending = { id: 'SC1', result: '上线后核', check_at: '2026-12-15', check_how: '查记录',
+    rehearse_how: '观察自然样本', evidence: '等待样本' };
+  const later = { ...pending, id: 'SC2', check_at: '2026-12-16' };
+  const pass = { id: 'SC1', result: '通过', evidence: '沿用已有结论', expired_unverified: ['通知'] };
+  const last = { ...pass, id: 'SC2', expired_unverified: ['交接'] };
+  const docs = { id: 'SC3', result: '通过', evidence: '文档已核对' };
+  const submit = (...sc) => apply(f.gh, root, { ...input, sc }, f.writer);
+  assert.equal(submit(pending, later, docs).state, 'open');
+  t.mock.timers.tick(86400000);
+  assert.equal(submit(pass, later, docs).state, 'open');
+  assert.throws(() => submit(pass, last, docs), /SC2 expired_unverified/);
+  t.mock.timers.tick(86400000);
+  assert.throws(() => submit({ ...pass, expired_unverified: ['别项'] }, last, docs), /SC1 expired_unverified/);
+  assert.throws(() => submit(pass, last, { ...docs, expired_unverified: ['文档'] }), /SC3 expired_unverified/);
+  const out = submit(pass, last, docs);
+  assert.equal(out.state, 'closed');
+  assert.equal(out.runtime[0].effect, false);
+  assert.match(f.comments.at(-1).body, /SC1 通过.*到期未取证：通知.*\n- SC2 通过.*到期未取证：交接/);
+});
