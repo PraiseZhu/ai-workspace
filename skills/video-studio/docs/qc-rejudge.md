@@ -82,7 +82,8 @@ node skills/video-studio/scripts/vs.mjs qc-rejudge --help
 逐项预检全部条目与反例，出现以下任一问题时退出非零（退出码 `2`，错误码 `REJUDGE_INPUT_INVALID`），逐项列出全部错误，**不输出 `summary` 或部分汇总冒充全量**：
 
 - 缺验片包（片子目录缺 `pack/questions.json` 或判卷清单库缺 `key.json`）
-- 清单 `pack_id` 与 `key.json` 或 `questions.json` 不一致
+- 清单 `pack_id` 与 `key.json`、`questions.json`、原答卷或 `report` 的顶层包号不一致
+- `key.json` 缺少对照题，或对照题编号、缺陷类型与条目不符
 - `vision_file` 不存在或 `vision_sha256` 校验不通过
 - `report` 缺失、文件不存在、SHA-256 不符或不是合法 JSON 对象
 

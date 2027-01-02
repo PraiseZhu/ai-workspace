@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { SHOT_INTENT_ITEM, loadBible, resolveFilmCharacter } from './contract.mjs';
@@ -379,6 +380,14 @@ export function rebuildIntentScopeChoices(
   return { key: nextKey, rebuilt: true, rebuilt_question_ids: missingIds };
 }
 
+function hasMatchingCanary(key) {
+  const canary = key.canary;
+  if (!nonEmptyString(canary?.item_id) || !nonEmptyString(canary.defect) || !Array.isArray(key.items)) return false;
+  const controls = key.items.filter(item => item?.source === 'canary');
+  return controls.length === 1 && controls[0].id === canary.item_id &&
+    controls[0].canary?.defect === canary.defect;
+}
+
 function validateManifestEntry(
   raw,
   { section, index, filmDir, manifestDir, libDir, packCache },
@@ -447,6 +456,9 @@ function validateManifestEntry(
             keyError = { code: 'INVALID_PACK_KEY', message: `${shotId} v${attempt} 的 key.json 不是对象` };
           } else {
             key = parsedKey;
+            if (!hasMatchingCanary(key)) {
+              keyError = { code: 'INVALID_PACK_KEY', message: `${shotId} v${attempt} 的对照题信息缺失或与条目不符` };
+            }
           }
         } catch (error) {
           keyError = { code: 'INVALID_PACK_KEY', message: `读取 ${shotId} v${attempt} 的 key.json 失败：${error.message}` };
@@ -534,7 +546,16 @@ function validateManifestEntry(
       pushErr('INVALID_VISION_FILE', `${label}：答卷文件无效（${resolved.reason}）`, { vision_file: visionFileRaw });
     } else {
       resolvedVisionFile = resolved.path;
-      actualVisionSha = sha256File(resolvedVisionFile);
+      try {
+        const bytes = readFileSync(resolvedVisionFile);
+        actualVisionSha = createHash('sha256').update(bytes).digest('hex');
+        const original = JSON.parse(bytes.toString('utf8'));
+        if (packId && original?.pack_id !== packId) {
+          pushErr('PACK_ID_MISMATCH', `${label}：原答卷的 pack_id 与清单不符`);
+        }
+      } catch {
+        pushErr('INVALID_VISION_FILE', `${label}：无法读取原答卷或解析其 JSON`);
+      }
     }
   }
 
@@ -595,6 +616,10 @@ function validateManifestEntry(
     reportSource = 'inline';
   } else {
     pushErr('INVALID_REPORT', `${label} 的 report 必须是文件路径或 JSON 对象`);
+  }
+
+  if (reportObj && packId && reportObj.pack_id !== packId) {
+    pushErr('PACK_ID_MISMATCH', `${label}：report 的 pack_id 与清单不符`);
   }
 
   let expectedReasons = [];

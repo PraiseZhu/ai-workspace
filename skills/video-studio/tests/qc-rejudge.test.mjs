@@ -732,6 +732,56 @@ test('SC1/SC2 边界形态：末帧三时刻 + 目标角色名、已有 choices 
   assert.ok(res.errors.some((e) => e.id === 'pack-dir-missing' && e.code === 'PACK_NOT_FOUND'));
 });
 
+test('SC2 原卷或转换卷错包时逐项拒收，反例不能靠错包命中', (t) => {
+  const fx = setupLegacyPackFixture('vs-rejudge-pack-');
+  t.after(fx.cleanup);
+  const report = makeNumberedNaAnswer(fx.legacyKey, fx.expectedChoices, fx);
+  const item = {
+    shot: 'S06', attempt: 1, pack_id: fx.legacyKey.pack_id,
+    vision_file: fx.legacyVisionRel, vision_sha256: fx.legacyVisionSha, report,
+  };
+  const foreign = { ...report, pack_id: 'other-pack' };
+  const file = join(fx.root, 'foreign.json');
+  writeFileSync(file, JSON.stringify(foreign));
+  const input = join(fx.root, 'manifest.json');
+  writeFileSync(input, JSON.stringify({
+    items: [
+      item,
+      { ...item, id: 'source', vision_file: file, vision_sha256: sha256File(file) },
+      { ...item, id: 'inline', report: foreign },
+    ],
+    counterexamples: [{ ...item, id: 'external', report: file, expected_reason: 'BAD_SCHEMA' }],
+  }));
+  const cli = runVs(['qc-rejudge', '--film', fx.filmDir, '--input', input, '--json'], fx.env);
+  assert.equal(cli.status, 2);
+  const out = JSON.parse(cli.stdout);
+  assert.equal(out.summary, undefined);
+  assert.equal(out.results, undefined);
+  assert.deepEqual(out.errors.map(e => [e.id, e.code]), [
+    ['source', 'PACK_ID_MISMATCH'], ['inline', 'PACK_ID_MISMATCH'], ['external', 'PACK_ID_MISMATCH'],
+  ]);
+});
+
+test('SC1 旧包对照题信息缺失或指向错误时不得放行漏检卷', (t) => {
+  const fx = setupLegacyPackFixture('vs-rejudge-canary-');
+  t.after(fx.cleanup);
+  const key = fx.legacyKey;
+  const input = join(fx.root, 'manifest.json');
+  writeFileSync(input, JSON.stringify({ items: [{
+    shot: 'S06', attempt: 1, pack_id: key.pack_id,
+    vision_file: fx.legacyVisionRel, vision_sha256: fx.legacyVisionSha,
+    report: makeNumberedNaAnswer(key, fx.expectedChoices, fx, { missCanary: true }),
+  }] }));
+  for (const canary of [undefined, { ...key.canary, item_id: 'unknown' }, { ...key.canary, defect: 'wrong' }]) {
+    writeFileSync(fx.keyFile, JSON.stringify({ ...key, canary }));
+    const cli = runVs(['qc-rejudge', '--film', fx.filmDir, '--input', input, '--json'], fx.env);
+    assert.equal(cli.status, 2);
+    const out = JSON.parse(cli.stdout);
+    assert.equal(out.summary, undefined);
+    assert.equal(out.errors[0].code, 'INVALID_PACK_KEY');
+  }
+});
+
 test('SC4 docs/qc-rejudge.md 与 vs.mjs qc-rejudge --help 写明用途、清单格式、只读保证与 qc record 区别', () => {
   const docPath = join(import.meta.dirname, '..', 'docs', 'qc-rejudge.md');
   assert.ok(existsSync(docPath), 'docs/qc-rejudge.md 必须存在');
