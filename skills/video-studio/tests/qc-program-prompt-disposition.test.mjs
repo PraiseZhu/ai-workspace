@@ -987,6 +987,9 @@ test('SC4: 真缺陷导致 fail 后仍能查出其余待处置项；同位置新
       ...readJson(ctx.programPath), attempt: 2, auto_pass: true, pass: true, defects: [],
     }));
     cli('pack', '--attempt', '2', '--kind', 'video', '--video', join(filmDir, ctx.videoRel));
+    assert.equal(cli('report', '--attempt', '2').result, 'pending');
+    assert.deepEqual(overdue().items.map(i => i.prompt_id), ['event:15-16']);
+    assert.equal(reminders().length, 1);
     const key = readJson(keyPath(libDir, 'synth-film', 'S07', 2));
     const answer = join(ctx.e.root, 'v2-answer.json');
     writeFileSync(answer, JSON.stringify(perfectVision(key)));
@@ -999,6 +1002,56 @@ test('SC4: 真缺陷导致 fail 后仍能查出其余待处置项；同位置新
     assert.deepEqual(reminders(), []);
     cli('report', '--attempt', '1');
     assert.deepEqual(reminders(), [], '迟到的旧报告不得重开提醒');
+  } finally {
+    ctx.e.cleanup();
+  }
+});
+
+test('SC3: 单端后补程序报告必须重新出包，不能登记处置', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const ctx = setupProgramPromptEnv({ programFirst: false });
+  const { filmDir, env } = ctx.e;
+  try {
+    ctx.recordAllRoutes();
+    ctx.writeProgramFile({ uncalibrated: true, uncalibrated_items: ['grain'] });
+    const args = ['--film', filmDir, '--shot', 'S07', '--attempt', '1', '--json'];
+    const res = runVs(['qc', 'dispose', ...args, '--session', DIRECTOR_SESSION, '--frames', '0',
+      '--prompt', 'uncalibrated:grain', '--disposition', '设计动作', '--reason', '第 0 帧'], env);
+    assert.match(res.stdout + res.stderr, /PROGRAM_UNBOUND/);
+    assert.notEqual(res.status, 0);
+    const report = JSON.parse(runVs(['qc', 'report', ...args], env).stdout);
+    assert.equal(report.result, 'needs_human');
+    assert.ok(report.needs_human.includes('program'));
+    assert.equal(report.program_prompts, undefined);
+    assert.equal(listPendingProgramPrompts(filmDir, { env }).pending_count, 0);
+  } finally {
+    ctx.e.cleanup();
+  }
+});
+
+test('SC4: 同包无效答卷保留未处置提示和最初到期时间', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const ctx = setupProgramPromptEnv({ program: { uncalibrated: true, uncalibrated_items: ['grain'] } });
+  const { filmDir, env, root } = ctx.e;
+  try {
+    const first = ctx.recordAllRoutes();
+    const due = first.program_prompts.due_at;
+    const answer = join(root, 'retry.json');
+    const bad = perfectVision(ctx.key);
+    bad.items[0].code = 'wrong';
+    writeFileSync(answer, JSON.stringify(bad));
+    const res = runVs(['qc', 'record', '--film', filmDir, '--shot', 'S07', '--attempt', '1',
+      '--vision', answer, '--verifier-model', VERIFIER, '--route', 'video-qc', '--json'], env);
+    assert.notEqual(res.status, 0);
+    assert.equal(readJson(join(ctx.progDir, 'report.json')).result, 'invalid');
+    const overdue = () => listPendingProgramPrompts(filmDir, { env, at: due, overdueOnly: true });
+    assert.equal(overdue().pending_count, 1);
+    assert.equal(listNextSteps(filmDir).find(s => s.step === '处置程序提示')?.due_at, due);
+    const recovered = ctx.recordAllRoutes();
+    assert.equal(recovered.result, 'needs_human');
+    assert.equal(recovered.program_prompts.due_at, due);
+    assert.equal(overdue().overdue_count, 1);
+    assert.equal(listNextSteps(filmDir).find(s => s.step === '处置程序提示')?.due_at, due);
   } finally {
     ctx.e.cleanup();
   }
