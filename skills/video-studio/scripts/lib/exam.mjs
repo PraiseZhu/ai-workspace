@@ -2739,8 +2739,12 @@ function dedupeCanaryObservations(rawObservations = []) {
   return out;
 }
 
-function isObservationInActiveWindow(obs, index, activeSinceIndex, activeSinceMs) {
-  if (index < activeSinceIndex) return false;
+function isObservationInActiveWindow(obs, index, activeSinceIndex, activeSinceMs, activeSinceKeySet) {
+  if (activeSinceKeySet && activeSinceKeySet.size > 0) {
+    if (activeSinceKeySet.has(obs.key)) return false;
+  } else if (index < activeSinceIndex) {
+    return false;
+  }
   if (activeSinceMs !== null && obs.recorded_at) {
     const obsMs = Date.parse(obs.recorded_at);
     if (Number.isFinite(obsMs) && obsMs < activeSinceMs) return false;
@@ -2765,6 +2769,9 @@ function summarizeCanaryItem(itemId, rawEntry = null, { manifestItem = null } = 
   const activeSinceMs = typeof entry.active_since === 'string' && Number.isFinite(Date.parse(entry.active_since))
     ? Date.parse(entry.active_since)
     : null;
+  const activeSinceKeySet = Array.isArray(entry.active_since_keys) && entry.active_since_keys.length > 0
+    ? new Set(entry.active_since_keys.filter((k) => typeof k === 'string' && k.trim()))
+    : null;
 
   let windowShown = 0;
   let windowCaught = 0;
@@ -2780,7 +2787,7 @@ function summarizeCanaryItem(itemId, rawEntry = null, { manifestItem = null } = 
       missed += 1;
       missedSessions.add(obs.session_id);
     }
-    if (isObservationInActiveWindow(obs, idx, activeSinceIndex, activeSinceMs)) {
+    if (isObservationInActiveWindow(obs, idx, activeSinceIndex, activeSinceMs, activeSinceKeySet)) {
       windowShown += 1;
       if (obs.outcome === 'caught') windowCaught += 1;
       else if (obs.outcome === 'missed') {
@@ -2922,11 +2929,9 @@ function applyCanaryObservationToHealth(health, obsInput) {
   }
   if (
     outcome === 'missed' &&
-    Array.isArray(obsInput.reasons) &&
-    obsInput.reasons.length > 0 &&
-    !obsInput.reasons.includes('CANARY_MISSED')
+    (!Array.isArray(obsInput.reasons) || !obsInput.reasons.includes('CANARY_MISSED'))
   ) {
-    return { recorded: false, duplicate: false, paused_triggered: false, skipped_reason: 'not_canary_missed' };
+    return { recorded: false, duplicate: false, paused_triggered: false, skipped_reason: 'missing_canary_missed_reason' };
   }
 
   if (!health.suites[suite] || typeof health.suites[suite] !== 'object') {
@@ -3075,6 +3080,7 @@ function syncCanaryHealthAfterRelabel(libDir, suite, itemId, { quarantine, at })
       entry.paused_reason = null;
       entry.active_since = at;
       entry.active_since_index = Array.isArray(entry.observations) ? entry.observations.length : 0;
+      entry.active_since_keys = dedupeCanaryObservations(entry.observations).map((o) => o.key);
       entry.review = { action: 'resumed', at, source: 'exam_relabel' };
     }
     writeCanaryHealthAtomic(libDir, health);
@@ -3115,6 +3121,13 @@ export function reviewCanaryItem({
   if (!target || isItemRetired(target)) {
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'BAD_CANARY_REVIEW_TARGET', `考卷 ${suite} 中不存在在用题 ${itemId}`);
   }
+  if (target.answer?.has_defect !== true || target.split === 'holdout') {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'NOT_CANARY_ITEM',
+      `题目 ${suite}/${itemId} 不是可复核对照题（仅限非留出集缺陷对照题），普通考题请走 exam relabel`,
+    );
+  }
 
   return withCanaryHealthLock(libDir, () => {
     const health = readCanaryHealth(libDir);
@@ -3123,8 +3136,12 @@ export function reviewCanaryItem({
     const entry = health.suites[suite].items[itemId] || emptyCanaryItemEntry();
     health.suites[suite].items[itemId] = entry;
     const before = summarizeCanaryItem(itemId, entry, { manifestItem: target });
-    if (action === 'resume' && !before.paused) {
-      throw new VsError(EXIT_CODES.RULE_REJECTED, 'CANARY_NOT_PAUSED', `题目 ${suite}/${itemId} 当前不在停抽待复核状态`);
+    if (!before.paused) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'CANARY_NOT_PAUSED',
+        `题目 ${suite}/${itemId} 当前不在停抽待主控复核状态（未停抽考题请走 exam relabel 双路复标）`,
+      );
     }
 
     const at = new Date().toISOString();
@@ -3141,6 +3158,7 @@ export function reviewCanaryItem({
       entry.paused_reason = null;
       entry.active_since = at;
       entry.active_since_index = Array.isArray(entry.observations) ? entry.observations.length : 0;
+      entry.active_since_keys = dedupeCanaryObservations(entry.observations).map((o) => o.key);
       entry.review = { action: 'resumed', at, session, reason, ...(basis ? { basis } : {}) };
     }
     writeCanaryHealthAtomic(libDir, health);
@@ -3250,14 +3268,77 @@ export function replayCanaryHealth({
 
   const keysByPack = collectKeyFilesByPack(join(qcKeysDir(libDir), filmKey(dir)));
   const allRecords = collectFilmVisionRecords(dir);
+  const targetFilm = film.codename || null;
+  const packIdsInFilm = new Set(keysByPack.keys());
+
+  const resetFilmScopeInHealth = (health) => {
+    const belongsToTargetFilm = (obs) => {
+      if (!obs || typeof obs !== 'object') return true;
+      if (typeof obs.film === 'string' && obs.film.trim()) {
+        return targetFilm !== null && obs.film.trim() === targetFilm;
+      }
+      return Boolean(obs.pack_id && packIdsInFilm.has(obs.pack_id));
+    };
+
+    for (const [suiteName, suiteEntry] of Object.entries(health.suites || {})) {
+      const itemsObj = suiteEntry?.items;
+      if (!itemsObj || typeof itemsObj !== 'object') continue;
+      for (const [itemId, entry] of Object.entries(itemsObj)) {
+        if (!entry || typeof entry !== 'object') continue;
+        const prevObs = Array.isArray(entry.observations) ? entry.observations : [];
+        const keptObs = prevObs.filter((obs) => !belongsToTargetFilm(obs));
+        const prevUnattr = Array.isArray(entry.unattributed_observations) ? entry.unattributed_observations : [];
+        const keptUnattr = prevUnattr.filter((u) => !belongsToTargetFilm(u));
+
+        entry.observations = keptObs;
+        entry.unattributed_observations = keptUnattr;
+        if (Array.isArray(entry.active_since_keys) && entry.active_since_keys.length > 0) {
+          entry.active_since_index = 0;
+        } else if (Number.isInteger(entry.active_since_index) && entry.active_since_index > keptObs.length) {
+          entry.active_since_index = keptObs.length;
+        }
+
+        if (entry.status === CANARY_STATUS_PAUSED) {
+          const remainingSummary = summarizeCanaryItem(itemId, { ...entry, status: CANARY_STATUS_ACTIVE });
+          if (!remainingSummary.paused) {
+            entry.status = CANARY_STATUS_ACTIVE;
+            entry.paused_at = null;
+            entry.paused_reason = null;
+          }
+        }
+      }
+    }
+  };
+
+  const pruneEmptyEntriesAfterReset = (health) => {
+    for (const [suiteName, suiteEntry] of Object.entries(health.suites || {})) {
+      const itemsObj = suiteEntry?.items;
+      if (!itemsObj || typeof itemsObj !== 'object') {
+        delete health.suites[suiteName];
+        continue;
+      }
+      for (const [itemId, entry] of Object.entries(itemsObj)) {
+        const obsLen = Array.isArray(entry?.observations) ? entry.observations.length : 0;
+        const unattrLen = Array.isArray(entry?.unattributed_observations) ? entry.unattributed_observations.length : 0;
+        if (obsLen === 0 && unattrLen === 0 && !entry?.review && entry?.status === CANARY_STATUS_ACTIVE) {
+          delete itemsObj[itemId];
+        }
+      }
+      if (Object.keys(itemsObj).length === 0) {
+        delete health.suites[suiteName];
+      }
+    }
+  };
 
   const runReplay = (health) => {
+    if (reset) resetFilmScopeInHealth(health);
     let recordsScanned = 0;
     let observationsMatched = 0;
     let observationsAdded = 0;
     let duplicatesSkipped = 0;
     let unattributedCount = 0;
     let unmatchedPackRecords = 0;
+    let skippedMissingReason = 0;
     const touchedSuites = new Set();
 
     for (const { shotId, attempt, record } of allRecords) {
@@ -3275,7 +3356,8 @@ export function replayCanaryHealth({
       }
       const outcome = record.canary;
       if (outcome !== 'caught' && outcome !== 'missed') continue;
-      if (outcome === 'missed' && Array.isArray(record.reasons) && record.reasons.length > 0 && !record.reasons.includes('CANARY_MISSED')) {
+      if (outcome === 'missed' && (!Array.isArray(record.reasons) || !record.reasons.includes('CANARY_MISSED'))) {
+        skippedMissingReason += 1;
         continue;
       }
       observationsMatched += 1;
@@ -3288,7 +3370,7 @@ export function replayCanaryHealth({
         packId: record.pack_id,
         outcome,
         recordedAt: record.recorded_at,
-        film: film.codename || null,
+        film: targetFilm,
         shot: shotId,
         attempt,
         route: record.route || null,
@@ -3298,10 +3380,12 @@ export function replayCanaryHealth({
         fileSha256: key.canary.file_sha256 || null,
         seq: record.seq,
       });
-      if (res.unattributed) unattributedCount += 1;
-      else if (res.duplicate) duplicatesSkipped += 1;
+      if (res.duplicate) duplicatesSkipped += 1;
+      else if (res.unattributed) unattributedCount += 1;
       else if (res.recorded) observationsAdded += 1;
     }
+
+    if (reset) pruneEmptyEntriesAfterReset(health);
 
     const suiteNames = new Set([...touchedSuites, ...Object.keys(health.suites || {})]);
     const suites = {};
@@ -3311,13 +3395,14 @@ export function replayCanaryHealth({
 
     return {
       ok: true,
-      film: film.codename || null,
+      film: targetFilm,
       since: since || null,
       until: until || null,
       write: Boolean(write),
       reset: Boolean(reset),
       records_scanned: recordsScanned,
       unmatched_pack_records: unmatchedPackRecords,
+      skipped_missing_reason: skippedMissingReason,
       observations_matched: observationsMatched,
       observations_added: observationsAdded,
       duplicates_skipped: duplicatesSkipped,
@@ -3327,11 +3412,11 @@ export function replayCanaryHealth({
   };
 
   if (!write) {
-    const health = reset ? emptyCanaryHealth() : readCanaryHealth(libDir);
+    const health = readCanaryHealth(libDir);
     return runReplay(health);
   }
   return withCanaryHealthLock(libDir, () => {
-    const health = reset ? emptyCanaryHealth() : readCanaryHealth(libDir);
+    const health = readCanaryHealth(libDir);
     const result = runReplay(health);
     writeCanaryHealthAtomic(libDir, health);
     return result;

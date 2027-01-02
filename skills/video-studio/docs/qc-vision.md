@@ -281,11 +281,11 @@ vs.mjs exam pack --suite "likeness-示例 系列" --film "$FILM"
 
 ## 对照题体检与停抽复核
 
-- **统计口径（按会话去重）**：每次正式验片收卷（`qc record`）核对对照图命中（`caught`）或漏检（`missed` 且含 `CANARY_MISSED`）后，自动将记录写入 `$LIB/data/canary-health.json`（不进 git）。同一道题按 `(session_id, pack_id)` 去重（同一验片会话在同一包重交只计首次结果，避免刷重交误触发；同一会话在不同验片包抽到同一题分别计次，独立会话数按去重后的 `session_id` 计）。无 `session_id` 的历史旧记录记入未归属统计，不计入独立会话、不触发自动停抽；答卷不是合法 JSON 且未进入对照题判定的 `BAD_SCHEMA` 不计为对照题漏检。
+- **统计口径（按会话去重）**：每次正式验片收卷（`qc record`）合成并落盘 `report.json` 后，对命中（`caught`）或含明确 `CANARY_MISSED` 原因的漏检（`missed`）写入 `$LIB/data/canary-health.json`（不进 git）；若体检文件损坏导致写入失败，不中断已判结果与 `report.json` 落盘，会输出可重放补记的告警。同一道题按 `(session_id, pack_id)` 去重（同一验片会话在同一包重交只计首次结果，避免刷重交误触发；同一会话在不同验片包抽到同一题分别计次，独立会话数按去重后的 `session_id` 计）。无 `session_id` 的历史旧记录按统一序号键记入未归属统计（增量重放不重复计次），不计入独立会话、不触发自动停抽；答卷不是合法 JSON 且未进入对照题判定的 `BAD_SCHEMA`、或缺失 `CANARY_MISSED` 原因的漏检记录一律跳过并上报 `skipped_missing_reason`，不计为对照题漏检。
 - **自动停抽条件**：同一道对照题在当前在用窗口内，至少 **2 个独立会话**累计漏检至少 **3 次**（按单题计数）时，自动标记为 `paused_pending_review`（`停抽待主控复核`）并写入停抽时间与原因：
   - 仅 1 个会话漏检 3 次、或 2 个独立会话各漏检 1 次（累计 2 次）时，不触发停抽，照常抽用。
   - 停抽后，下一次 `selectCanary`（`qc pack`）自动跳过该题；若某考卷所有可用对照题均已停抽，出包直接报 `NO_CANARY`（`canary_version: 1` 写 `needs_human: ["canary"]`），不回退抽用停抽题。
-  - `vs.mjs exam status --suite <考卷> --json` 在 `canary_health` 中列出每道对照题的 `shown`、`caught`、`missed`、`hit_rate`、`sessions`、`caught_sessions`、`missed_sessions` 与状态，并在 `canary_health.paused_items` 列出所有「停抽待主控复核」题目（纯文本输出亦附列 `CANARY_PAUSED` 行）。存量片子或隔离复制品重放历史验片记录可执行 `vs.mjs exam canary-replay --film <目录> [--since <ISO>] [--until <ISO>] [--reset] [--json]`。
+  - `vs.mjs exam status --suite <考卷> --json` 在 `canary_health` 中列出每道对照题的 `shown`、`caught`、`missed`、`hit_rate`、`sessions`、`caught_sessions`、`missed_sessions` 与状态，并在 `canary_health.paused_items` 列出所有「停抽待主控复核」题目（纯文本输出亦附列 `CANARY_PAUSED` 行）。存量片子或隔离复制品重放历史验片记录可执行 `vs.mjs exam canary-replay --film <目录> [--since <ISO>] [--until <ISO>] [--reset] [--json]`；`--reset` 只接受布尔值（`true`/`false`），重建范围仅限于所指定 `--film` 的记录，保留其他片子统计与已登记的主控复核/恢复窗口。
 - **红线不变**：
   - **不改标准答案**，**不删题**（停抽只暂停 `selectCanary` 抽用，考卷清单 `exam-manifest.json` 里的原题与原答案不动）；
   - **不放宽对照题漏检作废**：含对照题漏检（`CANARY_MISSED`）的答卷仍整卷作废，触发停抽当次及停抽前已判的结论不变；
@@ -295,8 +295,9 @@ vs.mjs exam pack --suite "likeness-示例 系列" --film "$FILM"
   2. **对比单题出包与混排验片包**：复核证据须包含「按考卷版式单题出包」与「混排验片包（含真实镜头、视频 560px 六格拼页等）」的对比。若单题出包能稳定命中、仅在混排验片包高频漏检，先怀疑出包版式（缩放尺寸、拼页清晰度、多图干扰），不先换模型、不改标准答案。
   3. **隐私边界**：盲测原始证据与片子样本只保存在片子所在电脑及私有单 `PraiseZhu/project-reverie#42`，公开仓文档与 PR 只写结论和私有单链接。
 - **复核后处置（恢复或封存）**：
-  - **恢复抽用**：确认题目本身无问题（如漏检由混排版式引起且已定位）时，由主控登记复核恢复（`reviewCanaryItem` 的 `resume` 或双路复标 `exam relabel` 全一致确认在用）；历史累计统计完整保留，并从复核时刻起重新计算新的停抽窗口。
-  - **封存**：确认题目本身不适合作对照题（例如裁图过小、指根不可辨、近重复冗余）时，由主控登记复核封存（`quarantined`，可经 `exam relabel` 或 `reviewCanaryItem` 的 `quarantine`）；原题文件、原标准答案与历史成绩完整保留，不删除原题。
+  - `reviewCanaryItem` 仅允许对处于「停抽待主控复核」（`paused_pending_review`）状态的非留出集缺陷对照题执行恢复或封存；普通考题与未停抽题目须走原双路复标 `exam relabel`。
+  - **恢复抽用**：确认题目本身无问题（如漏检由混排版式引起且已定位）时，由主控登记复核恢复（`reviewCanaryItem` 的 `resume` 或双路复标 `exam relabel` 全一致确认在用）；历史累计统计完整保留，并从复核时刻起重新计算新的停抽窗口（重放旧记录不会覆盖已登记的恢复窗口）。
+  - **封存**：确认题目本身不适合作对照题（例如裁图过小、指根不可辨、近重复冗余）时，由主控登记复核封存（`quarantined`，可经 `exam relabel` 或针对已停抽对照题的 `reviewCanaryItem` `quarantine`）；原题文件、原标准答案与历史成绩完整保留，不删除原题。
 
 ## 漏检回灌（`escape add`）
 

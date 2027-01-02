@@ -193,7 +193,7 @@ test('SC1 每道对照题的出题、命中、漏检次数（按会话去重）�
       recordedAt: '2026-12-30T03:00:00.000Z',
     });
 
-    // 非合法 JSON（仅 BAD_SCHEMA、不含 CANARY_MISSED）不计入对照题漏检
+    // 非合法 JSON（仅 BAD_SCHEMA、不含 CANARY_MISSED）或缺失 reasons 的漏检不计入对照题漏检
     const skippedBadJson = recordCanaryObservation({
       libDir: e.libDir,
       suite: 'hands',
@@ -205,7 +205,20 @@ test('SC1 每道对照题的出题、命中、漏检次数（按会话去重）�
       recordedAt: '2026-12-30T04:00:00.000Z',
     });
     assert.equal(skippedBadJson.recorded, false);
-    assert.equal(skippedBadJson.skipped_reason, 'not_canary_missed');
+    assert.equal(skippedBadJson.skipped_reason, 'missing_canary_missed_reason');
+
+    const skippedEmptyReasons = recordCanaryObservation({
+      libDir: e.libDir,
+      suite: 'hands',
+      itemId: 'hands-01',
+      sessionId: 'sess-5',
+      packId: 'pack-5',
+      outcome: 'missed',
+      reasons: [],
+      recordedAt: '2026-12-30T04:05:00.000Z',
+    });
+    assert.equal(skippedEmptyReasons.recorded, false);
+    assert.equal(skippedEmptyReasons.skipped_reason, 'missing_canary_missed_reason');
 
     // 无 session_id 的旧记录只记入 unattributed，不混入按会话去重计数
     recordCanaryObservation({
@@ -626,7 +639,51 @@ test('主控复核恢复/封存、exam relabel 同步与历史记录重放（含
     assert.equal(post1.item.missed, 4);
     assert.equal(post1.item.window_missed, 1);
 
-    // 主控复核封存 hands-04：标为 quarantined，不删题、不改标准答案
+    // 未停抽的普通对照题 hands-04 与非缺陷普通题 hands-03 不得直接 reviewCanaryItem 封存
+    assert.throws(
+      () =>
+        reviewCanaryItem({
+          suite: 'hands',
+          item: 'hands-04',
+          action: 'quarantine',
+          reason: '未停抽不应直接封存',
+          session: 'lead-session-1',
+          libDir: e.libDir,
+        }),
+      (err) => err?.ruleCode === 'CANARY_NOT_PAUSED',
+    );
+    assert.throws(
+      () =>
+        reviewCanaryItem({
+          suite: 'hands',
+          item: 'hands-03',
+          action: 'quarantine',
+          reason: '非缺陷普通题不应走对照题封存',
+          session: 'lead-session-1',
+          libDir: e.libDir,
+        }),
+      (err) => err?.ruleCode === 'NOT_CANARY_ITEM',
+    );
+    assert.equal(readManifest(e.libDir).suites.hands.items.find((i) => i.id === 'hands-03').status, undefined);
+
+    // 先将 hands-04 触发自动停抽，再由主控复核封存：标为 quarantined，不删题、不改标准答案
+    for (const [sid, pid, ts] of [
+      ['q-s1', 'q-p1', '2026-12-30T06:01:00.000Z'],
+      ['q-s1', 'q-p2', '2026-12-30T06:02:00.000Z'],
+      ['q-s2', 'q-p3', '2026-12-30T06:03:00.000Z'],
+    ]) {
+      recordCanaryObservation({
+        libDir: e.libDir,
+        suite: 'hands',
+        itemId: 'hands-04',
+        sessionId: sid,
+        packId: pid,
+        outcome: 'missed',
+        reasons: ['CANARY_MISSED'],
+        recordedAt: ts,
+      });
+    }
+    assert.equal(pausedCanaryItemIds(e.libDir, 'hands').has('hands-04'), true);
     const answerBefore = structuredClone(readManifest(e.libDir).suites.hands.items.find((i) => i.id === 'hands-04').answer);
     const quarantined = reviewCanaryItem({
       suite: 'hands',
@@ -642,9 +699,11 @@ test('主控复核恢复/封存、exam relabel 同步与历史记录重放（含
     assert.equal(manifestItemAfter.status, 'quarantined');
     assert.deepEqual(manifestItemAfter.answer, answerBefore, '封存不得改标准答案');
 
-    // exam relabel 同步停抽状态：先把 hands-01 全量重放触发停抽，再用 relabel 确认在用
+    // exam relabel 同步停抽状态：全量重放 --reset 只重建本片记录，保留已恢复的 hands-02 决定与窗口，并触发 hands-01 停抽
     const fullReplay = replayCanaryHealth({ filmDir: e.filmDir, libDir: e.libDir, reset: true });
     assert.ok(fullReplay.suites.hands.by_item['hands-01'].paused, '全量重放包含窗口外第 3 次漏检后 hands-01 应停抽');
+    assert.equal(fullReplay.suites.hands.by_item['hands-02'].paused, false, '重放旧记录不得覆盖已登记的主控恢复窗口');
+    assert.equal(fullReplay.suites.hands.by_item['hands-02'].review?.action, 'resumed');
     const h1Manifest = readManifest(e.libDir).suites.hands.items.find((i) => i.id === 'hands-01');
     const reviewsFile = join(e.root, 'relabel-reviews.json');
     writeFileSync(
@@ -748,6 +807,159 @@ test('CLI 薄透传：vs.mjs exam canary-replay 支持时间窗与 --reset，exa
     const missingFilm = runVs(['exam', 'canary-replay', '--json'], e.env);
     assert.notEqual(missingFilm.status, 0);
     assert.equal(JSON.parse(missingFilm.stdout).code, 'MISSING_FLAG_VALUE');
+
+    // 5) --reset=false 不重置，非法 --reset 值直接报错
+    const invalidReset = runVs(['exam', 'canary-replay', '--film', e.filmDir, '--reset=maybe', '--json'], e.env);
+    assert.notEqual(invalidReset.status, 0);
+    assert.equal(JSON.parse(invalidReset.stdout).code, 'INVALID_FLAG_VALUE');
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('审测回归：单片 --reset 保留其他片与主控恢复窗口；--reset=false 不清空；损坏体检文件不中断 report.json；无会话重放不重复计；缺 CANARY_MISSED 跳过', () => {
+  const e = setupVisionEnv('vs-canary-review-regressions-', [1, 2]);
+  try {
+    writeTrustedHands(e.libDir);
+
+    // 1) 先写入另一部片子（other-film）在 spatial 与 hands 上的漏检记录，触发停抽
+    for (const [sid, pid, ts] of [
+      ['other-s1', 'other-p1', '2026-12-28T01:00:00.000Z'],
+      ['other-s1', 'other-p2', '2026-12-28T02:00:00.000Z'],
+      ['other-s2', 'other-p3', '2026-12-28T03:00:00.000Z'],
+    ]) {
+      recordCanaryObservation({
+        libDir: e.libDir,
+        suite: 'spatial',
+        itemId: 'spatial-01',
+        sessionId: sid,
+        packId: pid,
+        outcome: 'missed',
+        reasons: ['CANARY_MISSED'],
+        film: 'other-film',
+        recordedAt: ts,
+      });
+    }
+    assert.equal(pausedCanaryItemIds(e.libDir, 'spatial').has('spatial-01'), true);
+
+    // 为当前片子写历史记录：包含 3 条缺失 CANARY_MISSED 原因的 missed 记录（不应停抽）+ 3 条正常 missed 记录（停抽 hands-02）
+    const keysRoot = join(e.libDir, 'data', 'qc-keys', 'synth-film');
+    const writeHist = (shot, att, packId, examItem, records) => {
+      mkdirSync(join(keysRoot, shot, `v${att}`), { recursive: true });
+      writeFileSync(
+        join(keysRoot, shot, `v${att}`, 'key.json'),
+        JSON.stringify({
+          schema: 1,
+          pack_id: packId,
+          shot,
+          attempt: att,
+          canary: { item_id: 'P01', suite: 'hands', exam_item: examItem, defect: 'hands_count' },
+        }),
+      );
+      mkdirSync(join(e.filmDir, 'qc', shot, `v${att}`), { recursive: true });
+      writeFileSync(
+        join(e.filmDir, 'qc', shot, `v${att}`, 'vision-records.jsonl'),
+        `${records.map((r) => JSON.stringify(r)).join('\n')}\n`,
+      );
+    };
+    writeHist('S01', 1, 'reg-p1', 'hands-01', [
+      { seq: 1, pack_id: 'reg-p1', route: 'video-qc-b', verifier_session: 'rs1', canary: 'missed', valid: false, reasons: [], recorded_at: '2026-12-30T08:00:00.000Z' },
+      { seq: 2, pack_id: 'reg-p1', route: 'video-qc-b', verifier_session: 'rs2', canary: 'missed', valid: false, reasons: [], recorded_at: '2026-12-30T08:01:00.000Z' },
+      { seq: 3, pack_id: 'reg-p1', route: 'video-qc-b', verifier_session: 'rs3', canary: 'missed', valid: false, recorded_at: '2026-12-30T08:02:00.000Z' },
+    ]);
+    writeHist('S02', 1, 'reg-p2', 'hands-02', [
+      { seq: 1, pack_id: 'reg-p2', route: 'video-qc-b', verifier_session: 'rs1', canary: 'missed', valid: false, reasons: ['CANARY_MISSED'], recorded_at: '2026-12-30T09:00:00.000Z' },
+      { seq: 2, pack_id: 'reg-p2', route: 'video-qc-b', verifier_session: 'rs2', canary: 'missed', valid: false, reasons: ['CANARY_MISSED'], recorded_at: '2026-12-30T09:01:00.000Z' },
+    ]);
+    writeHist('S03', 1, 'reg-p3', 'hands-02', [
+      { seq: 1, pack_id: 'reg-p3', route: 'video-qc-b', verifier_session: 'rs1', canary: 'missed', valid: false, reasons: ['CANARY_MISSED'], recorded_at: '2026-12-30T09:02:00.000Z' },
+    ]);
+
+    // --reset=false 保留其他片 spatial 记录且按增量执行
+    const noResetCli = runVs(['exam', 'canary-replay', '--film', e.filmDir, '--reset=false', '--json'], e.env);
+    assert.equal(noResetCli.status, 0, noResetCli.stderr || noResetCli.stdout);
+    const noResetOut = JSON.parse(noResetCli.stdout);
+    assert.equal(noResetOut.reset, false);
+    assert.equal(noResetOut.skipped_missing_reason, 3, '缺失 CANARY_MISSED 原因的 3 条记录应跳过并计入 skipped_missing_reason');
+    assert.equal(noResetOut.suites.hands.by_item['hands-01'].missed, 0);
+    assert.equal(noResetOut.suites.hands.by_item['hands-01'].paused, false);
+    assert.equal(noResetOut.suites.hands.by_item['hands-02'].paused, true);
+    assert.equal(noResetOut.suites.spatial.by_item['spatial-01'].paused, true, '--reset=false 必须保留其他片记录');
+
+    // 主控恢复 hands-02 后再执行 --reset=true：既保留 other-film 的 spatial-01，也保留 hands-02 的恢复决定
+    reviewCanaryItem({
+      suite: 'hands',
+      item: 'hands-02',
+      action: 'resume',
+      reason: '复核确认恢复',
+      session: 'lead-reg-1',
+      libDir: e.libDir,
+    });
+    const scopedResetCli = runVs(['exam', 'canary-replay', '--film', e.filmDir, '--reset=true', '--json'], e.env);
+    assert.equal(scopedResetCli.status, 0, scopedResetCli.stderr || scopedResetCli.stdout);
+    const scopedResetOut = JSON.parse(scopedResetCli.stdout);
+    assert.equal(scopedResetOut.reset, true);
+    assert.equal(scopedResetOut.suites.spatial.by_item['spatial-01'].paused, true, '单片 --reset 必须保留其他片记录与停抽状态');
+    assert.equal(scopedResetOut.suites.hands.by_item['hands-02'].paused, false, '单片 --reset 必须保留主控恢复窗口');
+    assert.equal(scopedResetOut.suites.hands.by_item['hands-02'].review?.action, 'resumed');
+
+    // 2) 实时无会话收卷 + 增量重放：未归属计数保持 1，不重复加到 2
+    writeProgramAttempt(e.filmDir, 1);
+    const pack1 = runVs(['qc', 'pack', '--film', e.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--json'], e.env);
+    assert.equal(pack1.status, 0, pack1.stderr || pack1.stdout);
+    const key1 = readJson(keyPath(e.libDir, 'synth-film', 'S06', 1));
+    const anonVision = writeVisionFile(e.root, missedCanaryVision(key1));
+    const recAnon = runVs(
+      [
+        'qc', 'record',
+        '--film', e.filmDir, '--shot', 'S06', '--attempt', '1',
+        '--vision', anonVision, '--verifier-model', MODEL_QC_B, '--route', 'video-qc-b', '--json',
+      ],
+      e.env,
+    );
+    assert.equal(recAnon.status, 2, recAnon.stderr || recAnon.stdout);
+    const itemId1 = key1.canary.exam_item;
+    assert.equal(examStatus({ suite: 'hands', env: e.env }).canary_health.by_item[itemId1].unattributed, 1);
+    const incrReplay = replayCanaryHealth({ filmDir: e.filmDir, libDir: e.libDir, reset: false });
+    assert.equal(incrReplay.suites.hands.by_item[itemId1].unattributed, 1, '无会话实时收卷后增量重放不得重复计数');
+
+    // 3) 出包后 canary-health.json 损坏：提交漏检卷仍正常判 REPORT_INVALID/CANARY_MISSED 并落盘 invalid report.json，且修复后可重放补记
+    const eCorrupt = setupVisionEnv('vs-canary-corrupt-record-', [1]);
+    try {
+      writeTrustedHands(eCorrupt.libDir);
+      writeProgramAttempt(eCorrupt.filmDir, 1);
+      const pack2 = runVs(['qc', 'pack', '--film', eCorrupt.filmDir, '--shot', 'S06', '--attempt', '1', '--kind', 'keyframe', '--json'], eCorrupt.env);
+      assert.equal(pack2.status, 0, pack2.stderr || pack2.stdout);
+      const key2 = readJson(keyPath(eCorrupt.libDir, 'synth-film', 'S06', 1));
+      writeFileSync(join(eCorrupt.libDir, 'data', 'canary-health.json'), '{corrupted');
+      const badHealthVision = writeVisionFile(eCorrupt.root, missedCanaryVision(key2));
+      const digests2 = makeDigests(eCorrupt.root, { qcSession: 'sess-bad-health', route: 'video-qc-b' });
+      const recCorrupt = runVs(
+        [
+          'qc', 'record',
+          '--film', eCorrupt.filmDir, '--shot', 'S06', '--attempt', '1',
+          '--vision', badHealthVision, '--verifier-model', MODEL_QC_B, '--route', 'video-qc-b',
+          '--digests', digests2, '--json',
+        ],
+        eCorrupt.env,
+      );
+      assert.equal(recCorrupt.status, 2, `体检文件损坏时仍须返回作废退出码 2，实际：${recCorrupt.stdout} ${recCorrupt.stderr}`);
+      const recCorruptOut = JSON.parse(recCorrupt.stdout);
+      assert.equal(recCorruptOut.code, 'REPORT_INVALID');
+      assert.equal(recCorruptOut.reason, 'CANARY_MISSED');
+      assert.match(recCorrupt.stderr, /CANARY_HEALTH_WARN/);
+      const report2Path = join(eCorrupt.filmDir, 'qc', 'S06', 'v1', 'report.json');
+      assert.equal(existsSync(report2Path), true, '体检文件损坏不得阻止 report.json 落盘');
+      assert.equal(readJson(report2Path).result, 'invalid');
+      assert.equal(readJson(report2Path).invalid_reason, 'CANARY_MISSED');
+
+      // 修复损坏体检文件后，经 canary-replay 可完整补记该次漏检
+      writeFileSync(join(eCorrupt.libDir, 'data', 'canary-health.json'), JSON.stringify({ schema: 1, suites: {} }));
+      const recovered = replayCanaryHealth({ filmDir: eCorrupt.filmDir, libDir: eCorrupt.libDir, reset: false });
+      assert.equal(recovered.suites.hands.by_item[key2.canary.exam_item].missed, 1);
+    } finally {
+      eCorrupt.cleanup();
+    }
   } finally {
     e.cleanup();
   }
