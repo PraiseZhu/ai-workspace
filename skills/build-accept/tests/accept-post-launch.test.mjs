@@ -723,3 +723,31 @@ test('#1151 到期无样本只允许按上一轮同项结论关单，首轮运�
     assert.equal(JSON.parse(readFileSync(fixture, 'utf8'))['api ' + rootPath].state, 'open');
   }
 });
+
+test('#1151 分批到期只沿用上轮已核准的原行，普通通过行不能新增未取证项', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(now) });
+  const f = makeParentFixture({ scLines: [
+    '- [ ] SC1 首轮运行通知。验证：github-live',
+    '- [ ] SC2 首轮运行交接。验证：github-live',
+    '- [ ] SC3 文档核对。验证：unit',
+  ] });
+  const input = { revision: inspect(f.gh, root).revision, closeout_schema: 1, closeout: fullCloseout() };
+  const pending = { id: 'SC1', result: '上线后核', check_at: '2026-12-15', check_how: '查记录',
+    rehearse_how: '观察自然样本', evidence: '等待样本' };
+  const later = { ...pending, id: 'SC2', check_at: '2026-12-16' };
+  const pass = { id: 'SC1', result: '通过', evidence: '沿用已有结论', expired_unverified: ['通知'] };
+  const last = { ...pass, id: 'SC2', expired_unverified: ['交接'] };
+  const docs = { id: 'SC3', result: '通过', evidence: '文档已核对' };
+  const submit = (...sc) => apply(f.gh, root, { ...input, sc }, f.writer);
+  assert.equal(submit(pending, later, docs).state, 'open');
+  t.mock.timers.tick(86400000);
+  assert.equal(submit(pass, later, docs).state, 'open');
+  assert.throws(() => submit(pass, last, docs), /SC2 expired_unverified/);
+  t.mock.timers.tick(86400000);
+  assert.throws(() => submit({ ...pass, expired_unverified: ['别项'] }, last, docs), /SC1 expired_unverified/);
+  assert.throws(() => submit(pass, last, { ...docs, expired_unverified: ['文档'] }), /SC3 expired_unverified/);
+  const out = submit(pass, last, docs);
+  assert.equal(out.state, 'closed');
+  assert.equal(out.runtime[0].effect, false);
+  assert.match(f.comments.at(-1).body, /SC1 通过.*到期未取证：通知.*\n- SC2 通过.*到期未取证：交接/);
+});

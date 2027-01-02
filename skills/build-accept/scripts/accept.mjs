@@ -734,14 +734,22 @@ function expiredUnverified(row) {
   return items.map(oneLine);
 }
 
+function expiredMarker(row) {
+  return '<!-- build-accept:expired v1 ' + row.id + ' ' + hashObject(row) + ' -->';
+}
+
 function checkExpiredRows(rows, report, now, retry) {
   if (!rows.some(row => row.expired_unverified)) return;
   // 同一决定重试时，最新评论就是本次已写入的结果。
   const latest = report.verdicts.at(retry ? -2 : -1);
   const times = new Map();
-  if (latest?.revision === report.revision) parseVerdictResults(latest.comment.body, times);
+  const body = latest?.revision === report.revision ? latest.comment.body : '';
+  const { passed } = parseVerdictResults(body, times);
+  // 分批到期时只续用同版本上一轮已批准的原行。普通通过行不能补写例外。
+  const markers = new Set(body.split(/\r?\n/).filter(line => line.startsWith('<!-- build-accept:expired ')));
   for (const row of rows) {
     if (!row.expired_unverified) continue;
+    if (passed.has(row.id) && markers.has(expiredMarker(row))) continue;
     const at = times.get(row.id);
     if (!at || !isValidIsoDateOrDateTime(at) || !(Date.parse(at) <= now)) {
       throw new Error(row.id + ' expired_unverified 只用于上一轮上线后核已到期的通过行');
@@ -1206,7 +1214,7 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
   const decision = hashObject(lines.length ? { decisionPayload, lines } : decisionPayload);
   const latest = report.verdicts.at(-1);
   const retry = latest?.revision === report.revision && latest.decision === decision;
-  checkExpiredRows(rows, report, evidenceTime, retry);
+  checkExpiredRows(scDecision, report, evidenceTime, retry);
   const number = retry ? latest.number : (latest?.number ?? 0) + 1;
   const reply = {
     root: report.root.ref,
@@ -1301,6 +1309,7 @@ export function apply(gh, ref, input, writer = appWriter, videoGh = gh, options 
         ]
       : [];
     const markerLines = [
+      ...scDecision.filter(row => row.expired_unverified).map(expiredMarker),
       ...(verificationBundle ? [formatVerdictVerificationMarker(verificationBundle)] : []),
       ...(verificationBundle?.correction ? [formatVerdictCorrectionMarker(verificationBundle.correction)] : []),
       `<!-- build-accept v1 ${report.revision} ${decision} -->`,
