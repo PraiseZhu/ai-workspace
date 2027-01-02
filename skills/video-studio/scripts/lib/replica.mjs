@@ -12,6 +12,7 @@ import {
   copyFileSync,
   cpSync,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -19,6 +20,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  readSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -101,6 +103,7 @@ const GIT_OVERRIDE_ENV_KEYS = Object.freeze([
 const REPLICA_TEST_KEY_ENV = 'VIDEO_STUDIO_REPLICA_TEST_KEY';
 
 export const REPLICA_REPORT_SCHEMA = 'video-studio/replica-report@1';
+export const REPLICA_INPUTS_DIR = '.replica-inputs';
 
 const SCRUB_ENV_KEYS = Object.freeze([
   'GH_TOKEN',
@@ -1868,11 +1871,261 @@ function writeAtomic(targetPath, content) {
   }
 }
 
+function writeAllSync(fd, buf) {
+  let offset = 0;
+  while (offset < buf.length) {
+    const written = writeSync(fd, buf, offset, buf.length - offset);
+    if (written <= 0) {
+      throw new Error('写入复制品输入文件中断');
+    }
+    offset += written;
+  }
+}
+
+function validateReplicaInputs(inputs, env = process.env) {
+  if (inputs === undefined || inputs === null) return [];
+  if (!Array.isArray(inputs)) {
+    throw new VsError(EXIT_CODES.ERROR, 'INVALID_INPUT', 'replica run 的 --input 必须是文件路径数组');
+  }
+  if (inputs.length === 0) return [];
+
+  const validated = [];
+  const seenNames = new Set();
+  for (const raw of inputs) {
+    if (typeof raw !== 'string' || !raw.trim() || raw.includes('\0')) {
+      throw new VsError(EXIT_CODES.ERROR, 'INVALID_INPUT', 'replica run 的 --input 需要非空文件路径');
+    }
+    const expanded =
+      raw === '~'
+        ? expandHome('~', env)
+        : raw.startsWith('~/') || raw.startsWith('~\\')
+          ? join(expandHome('~', env), raw.slice(2))
+          : raw;
+    const absPath = resolve(expanded);
+    const lst = lstatSync(absPath, { throwIfNoEntry: false });
+    if (!lst) {
+      throw new VsError(EXIT_CODES.ERROR, 'INPUT_NOT_FOUND', `找不到 --input 文件：${raw}`, {
+        input: raw,
+      });
+    }
+    if (lst.isSymbolicLink()) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'INPUT_SYMLINK_FORBIDDEN',
+        `--input 不能指向符号链接：${raw}`,
+        { input: raw },
+      );
+    }
+    if (!lst.isFile()) {
+      throw new VsError(
+        EXIT_CODES.ERROR,
+        'INPUT_NOT_FILE',
+        `--input 必须指向普通文件，不能是目录或其他类型：${raw}`,
+        { input: raw },
+      );
+    }
+    const name = basename(absPath);
+    if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\\') || name.includes('\0')) {
+      throw new VsError(EXIT_CODES.ERROR, 'INVALID_INPUT', `--input 文件名无效：${raw}`, {
+        input: raw,
+      });
+    }
+    if (seenNames.has(name)) {
+      throw new VsError(
+        EXIT_CODES.ERROR,
+        'DUPLICATE_INPUT_NAME',
+        `存在同名的 --input 文件：${name}`,
+        { name, input: raw },
+      );
+    }
+    seenNames.add(name);
+    validated.push({
+      rawPath: raw,
+      sourcePath: realpathSync(absPath),
+      name,
+      replicaRelPath: `${REPLICA_INPUTS_DIR}/${name}`,
+    });
+  }
+  return validated;
+}
+
+function assertNoInputCollisionWithFilmDir(validatedInputs, filmDir) {
+  if (!validatedInputs.length) return;
+  const inputsDir = join(filmDir, REPLICA_INPUTS_DIR);
+  const dirStat = lstatSync(inputsDir, { throwIfNoEntry: false });
+  if (dirStat && (dirStat.isSymbolicLink() || !dirStat.isDirectory())) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'INPUT_COLLISION',
+      `片子目录已存在非目录项 ${REPLICA_INPUTS_DIR}，不能与 --input 专用输入目录冲突`,
+      { path: REPLICA_INPUTS_DIR },
+    );
+  }
+  for (const item of validatedInputs) {
+    const existing = lstatSync(join(inputsDir, item.name), { throwIfNoEntry: false });
+    if (existing) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'INPUT_COLLISION',
+        `--input 文件 ${item.replicaRelPath} 会覆盖片子原有文件，已拒绝`,
+        { replica_path: item.replicaRelPath, input: item.rawPath },
+      );
+    }
+  }
+}
+
+function stageReplicaInputs(validatedInputs, copyFilmDir) {
+  if (!validatedInputs.length) return [];
+  const inputsDir = join(copyFilmDir, REPLICA_INPUTS_DIR);
+  const dirStat = lstatSync(inputsDir, { throwIfNoEntry: false });
+  if (dirStat) {
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'INPUT_COLLISION',
+        `复制品内已存在非目录项 ${REPLICA_INPUTS_DIR}，不能与 --input 专用输入目录冲突`,
+        { path: REPLICA_INPUTS_DIR },
+      );
+    }
+  } else {
+    mkdirSync(inputsDir, { mode: 0o700 });
+  }
+  if (!isSameOrInside(realpathSync(inputsDir), realpathSync(copyFilmDir))) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'INPUT_COLLISION',
+      `复制品专用输入目录越界：${REPLICA_INPUTS_DIR}`,
+      { path: REPLICA_INPUTS_DIR },
+    );
+  }
+
+  const openReadFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  const openWriteFlags =
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0);
+  const chunk = Buffer.allocUnsafe(64 * 1024);
+  const staged = [];
+
+  for (const item of validatedInputs) {
+    const destPath = join(inputsDir, item.name);
+    if (lstatSync(destPath, { throwIfNoEntry: false })) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'INPUT_COLLISION',
+        `--input 文件 ${item.replicaRelPath} 与复制品已有文件冲突，禁止覆盖`,
+        { replica_path: item.replicaRelPath, input: item.rawPath },
+      );
+    }
+
+    const srcLstat = lstatSync(item.sourcePath, { throwIfNoEntry: false });
+    if (!srcLstat) {
+      throw new VsError(EXIT_CODES.ERROR, 'INPUT_NOT_FOUND', `找不到 --input 文件：${item.rawPath}`, {
+        input: item.rawPath,
+      });
+    }
+    if (srcLstat.isSymbolicLink()) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'INPUT_SYMLINK_FORBIDDEN',
+        `--input 不能指向符号链接：${item.rawPath}`,
+        { input: item.rawPath },
+      );
+    }
+    if (!srcLstat.isFile()) {
+      throw new VsError(
+        EXIT_CODES.ERROR,
+        'INPUT_NOT_FILE',
+        `--input 必须指向普通文件，不能是目录或其他类型：${item.rawPath}`,
+        { input: item.rawPath },
+      );
+    }
+
+    let srcFd = null;
+    let dstFd = null;
+    let bytes = 0;
+    const hash = createHash('sha256');
+    try {
+      try {
+        srcFd = openSync(item.sourcePath, openReadFlags);
+      } catch (error) {
+        if (error?.code === 'ELOOP') {
+          throw new VsError(
+            EXIT_CODES.RULE_REJECTED,
+            'INPUT_SYMLINK_FORBIDDEN',
+            `--input 不能指向符号链接：${item.rawPath}`,
+            { input: item.rawPath },
+          );
+        }
+        if (error?.code === 'ENOENT') {
+          throw new VsError(EXIT_CODES.ERROR, 'INPUT_NOT_FOUND', `找不到 --input 文件：${item.rawPath}`, {
+            input: item.rawPath,
+          });
+        }
+        throw error;
+      }
+      if (!fstatSync(srcFd).isFile()) {
+        throw new VsError(
+          EXIT_CODES.ERROR,
+          'INPUT_NOT_FILE',
+          `--input 必须指向普通文件，不能是目录或其他类型：${item.rawPath}`,
+          { input: item.rawPath },
+        );
+      }
+      try {
+        dstFd = openSync(destPath, openWriteFlags, 0o600);
+      } catch (error) {
+        if (error?.code === 'EEXIST') {
+          throw new VsError(
+            EXIT_CODES.RULE_REJECTED,
+            'INPUT_COLLISION',
+            `--input 文件 ${item.replicaRelPath} 与复制品已有文件冲突，禁止覆盖`,
+            { replica_path: item.replicaRelPath, input: item.rawPath },
+          );
+        }
+        throw error;
+      }
+
+      while (true) {
+        const readBytes = readSync(srcFd, chunk, 0, chunk.length, null);
+        if (readBytes <= 0) break;
+        const slice = readBytes === chunk.length ? chunk : chunk.subarray(0, readBytes);
+        hash.update(slice);
+        writeAllSync(dstFd, slice);
+        bytes += readBytes;
+      }
+    } finally {
+      if (dstFd !== null) closeSync(dstFd);
+      if (srcFd !== null) closeSync(srcFd);
+    }
+
+    const expectedSha = hash.digest('hex');
+    const actualBytes = statSync(destPath).size;
+    const actualSha = sha256File(destPath);
+    if (actualBytes !== bytes || actualSha !== expectedSha) {
+      throw new VsError(
+        EXIT_CODES.CHECK_FAILED,
+        'INPUT_HASH_MISMATCH',
+        `复制品输入文件 ${item.replicaRelPath} 落盘校验不一致`,
+        { replica_path: item.replicaRelPath, expected_sha256: expectedSha, actual_sha256: actualSha },
+      );
+    }
+
+    staged.push({
+      source_path: item.sourcePath,
+      replica_path: item.replicaRelPath,
+      bytes: actualBytes,
+      sha256: actualSha,
+    });
+  }
+
+  return staged;
+}
+
 export function runReplica(
   filmDir,
   {
     planPath,
     plan,
+    inputs = [],
     testKey = false,
     sessionId,
     env = process.env,
@@ -1890,6 +2143,8 @@ export function runReplica(
   const filmRootInfo = resolveRealRootDir(expandHome(filmDir, env), '片子目录', { required: true });
   const realFilmDir = filmRootInfo.realPath;
   const parsedPlan = parsePlan(plan, planPath, env);
+  const validatedInputs = validateReplicaInputs(inputs, env);
+  assertNoInputCollisionWithFilmDir(validatedInputs, realFilmDir);
   const film = readFilm(realFilmDir);
   const migration = detectLegacyMigration(realFilmDir, film);
   const validatedRepoRoot = resolveValidatedRepoRoot(repoRoot, env);
@@ -2056,6 +2311,7 @@ export function runReplica(
   const readNetAttempts = () => (existsSync(networkCounterPath) ? statSync(networkCounterPath).size : 0);
 
   const stepResults = [];
+  let stagedInputs = [];
   let testKeyInfo = {
     enabled: Boolean(testKey),
     key_fingerprint: null,
@@ -2143,6 +2399,9 @@ export function runReplica(
 
     // 冻结快照目录权限为只读，防止步骤或其子进程误改快照
     setTreeReadOnly(snapshotRoot);
+
+    // 跑第一步前将 --input 片外文件复制进复制品专用输入目录并校验指纹
+    stagedInputs = stageReplicaInputs(validatedInputs, copyFilmDir);
 
     let effectiveVsBin = vsBin ? resolve(expandHome(vsBin, env)) : DEFAULT_VS_BIN;
     let testKeyPrivPem = null;
@@ -2498,6 +2757,7 @@ export function runReplica(
       sha256: parsedPlan.sha256,
       step_count: parsedPlan.steps.length,
     },
+    inputs: stagedInputs,
     snapshot: {
       path: snapshotRoot,
       method: snapshotBundle.method,
@@ -2788,6 +3048,52 @@ function validateHostSavepointDiffs(report, filmSnapshot) {
   return issues;
 }
 
+function validateReplicaInputsReport(inputs) {
+  const issues = [];
+  if (!Array.isArray(inputs)) {
+    return ['报告缺少有效的 inputs 输入记录数组'];
+  }
+  const seenReplicaPaths = new Set();
+  const expectedPrefix = `${REPLICA_INPUTS_DIR}/`;
+  for (let i = 0; i < inputs.length; i += 1) {
+    const item = inputs[i];
+    const label = `inputs[${i}]`;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      issues.push(`报告 ${label} 格式无效`);
+      continue;
+    }
+    if (typeof item.source_path !== 'string' || !item.source_path.trim()) {
+      issues.push(`报告 ${label} 缺少有效的原路径 source_path`);
+    }
+    const replicaPath = item.replica_path;
+    if (
+      typeof replicaPath !== 'string' ||
+      !replicaPath.startsWith(expectedPrefix) ||
+      replicaPath.length <= expectedPrefix.length ||
+      replicaPath.includes('\\') ||
+      replicaPath.includes('\0')
+    ) {
+      issues.push(`报告 ${label} 缺少有效的复制品内路径 replica_path`);
+    } else {
+      const fileName = replicaPath.slice(expectedPrefix.length);
+      if (!fileName || fileName === '.' || fileName === '..' || fileName.includes('/')) {
+        issues.push(`报告 ${label} 的复制品内路径 replica_path 越界或格式无效：${replicaPath}`);
+      } else if (seenReplicaPaths.has(replicaPath)) {
+        issues.push(`报告 ${label} 的复制品内路径重复：${replicaPath}`);
+      } else {
+        seenReplicaPaths.add(replicaPath);
+      }
+    }
+    if (typeof item.bytes !== 'number' || !Number.isSafeInteger(item.bytes) || item.bytes < 0) {
+      issues.push(`报告 ${label} 缺少有效的字节数 bytes`);
+    }
+    if (typeof item.sha256 !== 'string' || !SHA256_RE.test(item.sha256)) {
+      issues.push(`报告 ${label} 缺少有效的 SHA-256 指纹`);
+    }
+  }
+  return issues;
+}
+
 function validateReplicaReportStructure(report, expectedBarrier) {
   const issues = [];
   if (!report || typeof report !== 'object' || Array.isArray(report)) {
@@ -2946,6 +3252,7 @@ function validateReplicaReportStructure(report, expectedBarrier) {
   if (!Array.isArray(report.real_dir_diffs) || report.real_dir_diffs.length > 0) {
     issues.push(`报告包含未清零的真实目录差异（${Array.isArray(report.real_dir_diffs) ? report.real_dir_diffs.length : 'invalid'} 项）`);
   }
+  issues.push(...validateReplicaInputsReport(report.inputs));
   return issues;
 }
 
@@ -3118,7 +3425,8 @@ export function verifyReplica({
 }
 
 export const replicaUsage = [
-  'vs.mjs replica run --film <片子目录> --plan <步骤文件> [--test-key] [--session-id <会话号>] [--report <报告路径>] [--repo-root <仓库目录>] [--json]',
+  'vs.mjs replica run --film <片子目录> --plan <步骤文件> [--input <文件>]... [--test-key] [--session-id <会话号>] [--report <报告路径>] [--repo-root <仓库目录>] [--json]',
+  `  --input <文件>  可多次传入；开跑前复制进复制品内专用输入目录 ${REPLICA_INPUTS_DIR}/<文件名> 并在报告 inputs 中记原路径、复制品内路径、字节数与 SHA-256；步骤只能用相对路径 ${REPLICA_INPUTS_DIR}/<文件名> 引用，路径检查（STEP_PATH_FORBIDDEN）不放宽。`,
   'vs.mjs replica verify [--film <片子目录>] [--report <报告路径>] [--sha256 <期望指纹>] [--repo-root <仓库目录>] [--json]',
 ].join('\n');
 
@@ -3128,7 +3436,7 @@ export function runReplicaCli(argv, { json = false, env = process.env, writeBarr
     process.stdout.write(`${replicaUsage}\n`);
     return EXIT_CODES.OK;
   }
-  const { flags } = parseCliArgs(rest, { booleanFlags: ['json', 'help', 'test-key'] });
+  const { flags } = parseCliArgs(rest, { booleanFlags: ['json', 'help', 'test-key'], arrayFlags: ['input'] });
   const wantJson = Boolean(flags.json || json);
   if (flags.help) {
     process.stdout.write(`${replicaUsage}\n`);
@@ -3165,6 +3473,7 @@ export function runReplicaCli(argv, { json = false, env = process.env, writeBarr
     const res = runReplica(flags.film, {
       writeBarrier,
       planPath: flags.plan,
+      inputs: flags.input,
       testKey: Boolean(flags['test-key']),
       sessionId,
       reportPath,

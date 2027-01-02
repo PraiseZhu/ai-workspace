@@ -39,6 +39,7 @@ const SKILL_ROOT = resolve(HERE, '..');
 const REPO_ROOT = resolve(SKILL_ROOT, '..', '..');
 const VS_BIN = join(SKILL_ROOT, 'scripts', 'vs.mjs');
 const SHA256_RE = /^[0-9a-f]{64}$/;
+const REPLICA_INPUTS_DIR = '.replica-inputs';
 
 // 只在测试进程注入。Linux 上没有 Seatbelt，用独立管道记录夹具实际发起的拒写。
 function fixtureBarrier({ roots, copyRoot, bin, argv, options }) {
@@ -2398,5 +2399,528 @@ test('SC3 快照清理与失败判据（#1109）：跑完删除快照与复制�
     assert.equal(observed.rootMode, 0o500, `快照根目录必须保持仅所有者只读执行 0500，实际 0${observed.rootMode.toString(8)}`);
     assert.equal(observed.dirMode, 0o500, `私有子目录冻结后必须为 0500，实际 0${observed.dirMode.toString(8)}`);
     assert.equal(observed.fileMode, 0o400, `私有 0600 文件冻结后必须为 0400，实际 0${observed.fileMode.toString(8)}`);
+  }
+});
+
+test('SC1 --input 片外输入（#1144）：跑第一步前复制进 .replica-inputs、步骤相对路径读取、报告记指纹且 replica verify 核对输入字段', (t) => {
+  const { dir, fx, stateDir, env } = withLegacyFixture(t, 'vs-replica-input-sc1-');
+  const { repoDir, scriptsDir } = initTempGitRepo(dir);
+  const beforeFilm = snapshot(fx.filmDir);
+  const beforeApprovals = snapshot(fx.approvalsDir);
+  const beforeLib = snapshot(fx.videoLibraryDir);
+  const beforeState = snapshot(stateDir);
+
+  const extDir = join(dir, 'external-inputs');
+  mkdirSync(extDir, { recursive: true });
+  const deliverySha = 'a'.repeat(64);
+  const fileA = join(extDir, 'delivery-plan.json');
+  const fileB = join(extDir, 'delivery-receipt.json');
+  writeFileSync(
+    fileA,
+    `${JSON.stringify({
+      target: { platform: 'phone', device: 'dev-1', user: 'owner-1' },
+      sha256: deliverySha,
+      video: 'preview.mp4',
+    }, null, 2)}\n`,
+    'utf8',
+  );
+  writeFileSync(
+    fileB,
+    `${JSON.stringify({
+      ok: true,
+      device: 'dev-1',
+      user: 'owner-1',
+      sha256: deliverySha,
+    }, null, 2)}\n`,
+    'utf8',
+  );
+  const fileASha = sha256File(fileA);
+  const fileBSha = sha256File(fileB);
+  const fileABytes = statSync(fileA).size;
+  const fileBBytes = statSync(fileB).size;
+
+  const planPath = join(dir, 'plan-inputs.json');
+  writeFileSync(
+    planPath,
+    JSON.stringify({
+      name: 'sc1-inputs',
+      steps: [
+        {
+          id: 'verify-delivery-with-inputs',
+          name: '用复制品内相对路径读取两份片外输入',
+          argv: [
+            'deliver',
+            'verify',
+            `${REPLICA_INPUTS_DIR}/delivery-plan.json`,
+            `${REPLICA_INPUTS_DIR}/delivery-receipt.json`,
+            '--json',
+          ],
+          expect_exit: 0,
+        },
+      ],
+    }, null, 2),
+    'utf8',
+  );
+
+  // 1a. 通过 CLI 真实入口传两次 --input，核对退出码、报告 inputs 字段与真实目录零改动
+  const cliRes = runCli(
+    [
+      'replica',
+      'run',
+      '--film',
+      fx.filmDir,
+      '--plan',
+      planPath,
+      '--input',
+      fileA,
+      '--input',
+      fileB,
+      '--repo-root',
+      repoDir,
+      '--json',
+    ],
+    env,
+  );
+  assert.equal(cliRes.status, 0, `replica run --input 应退出 0：${cliRes.stdout}\n${cliRes.stderr}`);
+  assert.equal(cliRes.json?.ok, true);
+  const report = cliRes.json.report;
+  assert.equal(report.passed, true);
+  assert.equal(report.steps[0].exit_code, 0);
+  assert.equal(report.steps[0].json_summary?.ok, true);
+  assert.deepEqual(report.inputs, [
+    {
+      source_path: realpathSync(fileA),
+      replica_path: `${REPLICA_INPUTS_DIR}/delivery-plan.json`,
+      bytes: fileABytes,
+      sha256: fileASha,
+    },
+    {
+      source_path: realpathSync(fileB),
+      replica_path: `${REPLICA_INPUTS_DIR}/delivery-receipt.json`,
+      bytes: fileBBytes,
+      sha256: fileBSha,
+    },
+  ]);
+  assert.equal(report.copy.cleaned_up, true);
+  assert.equal(existsSync(report.copy.path), false);
+  assert.equal(report.snapshot.cleaned_up, true);
+  assert.equal(existsSync(report.snapshot.path), false);
+  assert.deepEqual(report.real_dir_diffs, []);
+  assert.equal(diffSnapshots(beforeFilm, snapshot(fx.filmDir)).identical, true);
+  assert.equal(diffSnapshots(beforeApprovals, snapshot(fx.approvalsDir)).identical, true);
+  assert.equal(diffSnapshots(beforeLib, snapshot(fx.videoLibraryDir)).identical, true);
+  const stateDiff = diffSnapshots(beforeState, snapshot(stateDir));
+  assert.deepEqual(stateDiff.removed, []);
+  assert.deepEqual(stateDiff.changed, []);
+  assert.ok(stateDiff.added.every((p) => p.startsWith('replica/')));
+
+  // 1b. 第一步启动时直接核对复制品内两份文件的真实内容字节数与 SHA-256 与原文件完全一致
+  const probeStub = join(dir, 'stub-verify-staged-inputs.mjs');
+  writeFileSync(
+    probeStub,
+    [
+      "import { createHash } from 'node:crypto';",
+      "import { existsSync, readFileSync, statSync } from 'node:fs';",
+      'const args = process.argv.slice(2);',
+      'for (let i = 0; i < args.length; i += 3) {',
+      '  const [relPath, expBytes, expSha] = [args[i], Number(args[i + 1]), args[i + 2]];',
+      '  if (!existsSync(relPath)) { console.error("MISSING:" + relPath); process.exit(91); }',
+      '  const buf = readFileSync(relPath);',
+      '  const actualBytes = statSync(relPath).size;',
+      '  const actualSha = createHash("sha256").update(buf).digest("hex");',
+      '  if (actualBytes !== expBytes || actualSha !== expSha) {',
+      '    console.error("MISMATCH:" + relPath + ":" + actualBytes + ":" + actualSha);',
+      '    process.exit(92);',
+      '  }',
+      '}',
+      'console.log(JSON.stringify({ ok: true }));',
+      'process.exit(0);',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  const probeRun = runReplica(fx.filmDir, {
+    plan: {
+      steps: [
+        {
+          id: 'probe-staged-files',
+          argv: [
+            `${REPLICA_INPUTS_DIR}/delivery-plan.json`,
+            String(fileABytes),
+            fileASha,
+            `${REPLICA_INPUTS_DIR}/delivery-receipt.json`,
+            String(fileBBytes),
+            fileBSha,
+          ],
+          expect_exit: 0,
+        },
+      ],
+    },
+    inputs: [fileA, fileB],
+    vsBin: probeStub,
+    reportPath: join(dir, 'probe-report.json'),
+    repoRoot: repoDir,
+    scriptsDir,
+    env,
+  });
+  assert.equal(probeRun.exitCode, 0, JSON.stringify(probeRun.report.failure_reasons));
+  assert.equal(probeRun.report.steps[0].exit_code, 0);
+  assert.equal(probeRun.report.inputs[0].sha256, fileASha);
+  assert.equal(probeRun.report.inputs[1].sha256, fileBSha);
+
+  // 1c. replica verify 对含 inputs 的报告通过；输入记录缺路径、缺 SHA-256、缺字节数、路径越界或删除 inputs 均不通过
+  const verifyOk = verifyReplica({
+    reportPath: cliRes.json.report_path,
+    expectedSha256: cliRes.json.report_sha256,
+    repoRoot: repoDir,
+    scriptsDir,
+    env,
+  });
+  assert.equal(verifyOk.exitCode, 0, JSON.stringify(verifyOk));
+  assert.equal(verifyOk.ok, true);
+
+  const writeMutated = (name, mutator) => {
+    const cloned = structuredClone(report);
+    delete cloned.content_sha256;
+    mutator(cloned);
+    const full = { ...cloned, content_sha256: sha256Json(cloned) };
+    const serialized = serializeReplicaReport(full);
+    const outPath = join(dir, `${name}.json`);
+    const sha = sha256Buffer(Buffer.from(serialized, 'utf8'));
+    writeFileSync(outPath, serialized, 'utf8');
+    writeFileSync(`${outPath}.sha256`, `${sha}  ${name}.json\n`, 'utf8');
+    return outPath;
+  };
+
+  const tamperCases = [
+    ['missing-source-path', (r) => { delete r.inputs[0].source_path; }, /source_path/],
+    ['missing-replica-path', (r) => { delete r.inputs[0].replica_path; }, /replica_path/],
+    ['escaped-replica-path', (r) => { r.inputs[0].replica_path = '../escape.json'; }, /replica_path/],
+    ['nested-replica-path', (r) => { r.inputs[0].replica_path = `${REPLICA_INPUTS_DIR}/sub/delivery-plan.json`; }, /replica_path/],
+    ['missing-sha256', (r) => { delete r.inputs[0].sha256; }, /SHA-256/],
+    ['invalid-sha256', (r) => { r.inputs[0].sha256 = 'not-a-sha'; }, /SHA-256/],
+    ['array-sha256', (r) => { r.inputs[0].sha256 = [r.inputs[0].sha256]; }, /SHA-256/],
+    ['missing-bytes', (r) => { delete r.inputs[0].bytes; }, /bytes/],
+    ['duplicate-replica-path', (r) => { r.inputs[1].replica_path = r.inputs[0].replica_path; }, /重复/],
+    ['missing-inputs-array', (r) => { delete r.inputs; }, /inputs/],
+  ];
+  for (const [name, mutator, pattern] of tamperCases) {
+    const v = verifyReplica({
+      reportPath: writeMutated(name, mutator),
+      repoRoot: repoDir,
+      scriptsDir,
+      env,
+    });
+    assert.equal(v.exitCode, 2, `篡改用例 ${name} 必须退出 2，实际 ${v.exitCode}`);
+    assert.ok(v.reasons.some((msg) => pattern.test(msg)), `篡改用例 ${name} 缺少期望原因：${JSON.stringify(v.reasons)}`);
+  }
+  // 1d. 末尾带空格的文件名保留原路径复制，不因 trim() 误复制旁边无空格同名文件
+  const plainFile = join(extDir, 'spaced.json');
+  const trailingSpaceFile = join(extDir, 'spaced.json ');
+  writeFileSync(plainFile, '1', 'utf8');
+  writeFileSync(trailingSpaceFile, '22', 'utf8');
+  const trailingSha = sha256File(trailingSpaceFile);
+  const trailingRun = runReplica(fx.filmDir, {
+    plan: {
+      steps: [
+        {
+          id: 'probe-trailing-space',
+          argv: [`${REPLICA_INPUTS_DIR}/spaced.json `, '2', trailingSha],
+          expect_exit: 0,
+        },
+      ],
+    },
+    inputs: [trailingSpaceFile],
+    vsBin: probeStub,
+    reportPath: join(dir, 'trailing-space-report.json'),
+    repoRoot: repoDir,
+    scriptsDir,
+    env,
+  });
+  assert.equal(trailingRun.exitCode, 0, JSON.stringify(trailingRun.report.failure_reasons));
+  assert.equal(trailingRun.report.inputs.length, 1);
+  assert.equal(trailingRun.report.inputs[0].source_path, realpathSync(trailingSpaceFile));
+  assert.equal(trailingRun.report.inputs[0].replica_path, `${REPLICA_INPUTS_DIR}/spaced.json `);
+  assert.equal(trailingRun.report.inputs[0].bytes, 2);
+  assert.equal(trailingRun.report.inputs[0].sha256, trailingSha);
+});
+
+test('SC2 --input 拒收与红线（#1144）：缺文件/目录/软链/重名/覆盖片内原有文件均在第一步前拒收并清净；STEP_PATH_FORBIDDEN 不放宽；无 --input 兼容', (t) => {
+  const { dir, fx, stateDir, env } = withLegacyFixture(t, 'vs-replica-input-sc2-');
+  const { repoDir, scriptsDir } = initTempGitRepo(dir);
+  const beforeFilm = snapshot(fx.filmDir);
+  const beforeApprovals = snapshot(fx.approvalsDir);
+  const beforeLib = snapshot(fx.videoLibraryDir);
+  const beforeState = snapshot(stateDir);
+
+  const extDir = join(dir, 'ext');
+  const extDir2 = join(dir, 'ext2');
+  const subDir = join(dir, 'ext-subdir');
+  mkdirSync(extDir, { recursive: true });
+  mkdirSync(extDir2, { recursive: true });
+  mkdirSync(subDir, { recursive: true });
+  const validA = join(extDir, 'source.json');
+  const dupNameB = join(extDir2, 'source.json');
+  writeFileSync(validA, '{"ok":true}\n', 'utf8');
+  writeFileSync(dupNameB, '{"ok":false}\n', 'utf8');
+
+  const symlinkToFile = join(extDir, 'link-to-source.json');
+  symlinkSync(validA, symlinkToFile);
+  const danglingSymlink = join(extDir, 'dangling-link.json');
+  symlinkSync(join(extDir, 'does-not-exist.json'), danglingSymlink);
+
+  const stepMarker = join(dir, 'step-ran-marker.txt');
+  const markerStub = join(dir, 'stub-step-marker.mjs');
+  writeFileSync(
+    markerStub,
+    `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(stepMarker)}, 'RAN');\nprocess.exit(0);\n`,
+    'utf8',
+  );
+  const safePlan = join(dir, 'safe-plan.json');
+  writeFileSync(
+    safePlan,
+    JSON.stringify({ steps: [{ id: 's1', argv: ['status', '--film', '.', '--json'], expect_exit: 0 }] }),
+    'utf8',
+  );
+
+  const isolatedTmp = mkdtempSync(join(tmpdir(), 'vs-replica-input-sc2-tmp-'));
+  t.after(() => rmSync(isolatedTmp, { recursive: true, force: true }));
+  const tmpEnv = { ...env, TMPDIR: isolatedTmp };
+
+  // 子进程临时目录正对照：确认带 TMPDIR=isolatedTmp 的子进程实际将快照与复制品根目录都建在 isolatedTmp 内
+  const cliTmpControl = runCli(
+    [
+      'replica',
+      'run',
+      '--film',
+      fx.filmDir,
+      '--plan',
+      safePlan,
+      '--input',
+      validA,
+      '--report',
+      join(dir, 'cli-tmp-control.json'),
+      '--json',
+    ],
+    tmpEnv,
+  );
+  assert.equal(cliTmpControl.status, 0, `子进程正对照应退出 0：${cliTmpControl.stdout}\n${cliTmpControl.stderr}`);
+  assert.equal(
+    isInside(cliTmpControl.json.report.snapshot.path, isolatedTmp),
+    true,
+    `正对照：快照根目录必须落在 isolatedTmp 内（actual=${cliTmpControl.json.report.snapshot.path}）`,
+  );
+  assert.equal(
+    isInside(cliTmpControl.json.report.copy.path, isolatedTmp),
+    true,
+    `正对照：复制品根目录必须落在 isolatedTmp 内（actual=${cliTmpControl.json.report.copy.path}）`,
+  );
+  assert.deepEqual(readdirSync(isolatedTmp), [], '正对照：子进程结束后 isolatedTmp 必须清净');
+
+  // 步骤执行正对照：接入 markerStub 且输入合法时，第一步确实会写出 stepMarker
+  const markerControl = runReplica(fx.filmDir, {
+    plan: { steps: [{ id: 'control', argv: ['probe'], expect_exit: 0 }] },
+    inputs: [validA],
+    vsBin: markerStub,
+    reportPath: join(dir, 'marker-control-report.json'),
+    repoRoot: repoDir,
+    scriptsDir,
+    env: tmpEnv,
+  });
+  assert.equal(markerControl.exitCode, 0, JSON.stringify(markerControl.report.failure_reasons));
+  assert.equal(existsSync(stepMarker), true, '正对照：合法输入下第一步必须实际写出 stepMarker');
+  rmSync(stepMarker, { force: true });
+
+  const assertRejectedBeforeStep1 = (label, extraArgs, rawInputs, expectedCode) => {
+    const cliRes = runCli(
+      ['replica', 'run', '--film', fx.filmDir, '--plan', safePlan, ...extraArgs, '--json'],
+      tmpEnv,
+    );
+    assert.notEqual(cliRes.status, 0, `${label}（CLI）必须退出非 0，实际 stdout=${cliRes.stdout}`);
+    assert.equal(cliRes.json?.code, expectedCode, `${label}（CLI）错误码应为 ${expectedCode}，实际 ${cliRes.stdout}`);
+    assert.equal(cliRes.json?.report, undefined, `${label}（CLI）拒收时不应生成执行报告`);
+    assert.deepEqual(readdirSync(isolatedTmp), [], `${label}（CLI）拒收后临时目录必须清净`);
+
+    assert.throws(
+      () =>
+        runReplica(fx.filmDir, {
+          plan: { steps: [{ id: 'never', argv: ['probe'], expect_exit: 0 }] },
+          inputs: rawInputs,
+          vsBin: markerStub,
+          env: tmpEnv,
+        }),
+      (err) => err?.ruleCode === expectedCode,
+      `${label}（runReplica）必须抛出 ${expectedCode}`,
+    );
+    assert.equal(existsSync(stepMarker), false, `${label} 不得执行第一步`);
+  };
+
+  assertRejectedBeforeStep1('不存在文件', ['--input', join(extDir, 'missing.json')], [join(extDir, 'missing.json')], 'INPUT_NOT_FOUND');
+  assertRejectedBeforeStep1('目录输入', ['--input', subDir], [subDir], 'INPUT_NOT_FILE');
+  assertRejectedBeforeStep1('有效软链', ['--input', symlinkToFile], [symlinkToFile], 'INPUT_SYMLINK_FORBIDDEN');
+  assertRejectedBeforeStep1('失效软链', ['--input', danglingSymlink], [danglingSymlink], 'INPUT_SYMLINK_FORBIDDEN');
+  assertRejectedBeforeStep1('同名输入', ['--input', validA, '--input', dupNameB], [validA, dupNameB], 'DUPLICATE_INPUT_NAME');
+  assertRejectedBeforeStep1('空参数输入', ['--input='], [''], 'INVALID_INPUT');
+
+  // 与复制品内片子原有文件冲突（场景 1：片子里已有 .replica-inputs/source.json；场景 2：片子里已有同名普通文件 .replica-inputs）
+  const filmWithExistingInput = join(dir, 'film-collision-file');
+  cpSync(fx.filmDir, filmWithExistingInput, { recursive: true });
+  mkdirSync(join(filmWithExistingInput, REPLICA_INPUTS_DIR), { recursive: true });
+  writeFileSync(join(filmWithExistingInput, REPLICA_INPUTS_DIR, 'source.json'), 'existing\n', 'utf8');
+  const beforeCollisionFilm1 = snapshot(filmWithExistingInput);
+  const collisionCli1 = runCli(
+    ['replica', 'run', '--film', filmWithExistingInput, '--plan', safePlan, '--input', validA, '--json'],
+    tmpEnv,
+  );
+  assert.equal(collisionCli1.status, 3, `覆盖片子原有文件（CLI）必须退出 3：${collisionCli1.stdout}`);
+  assert.equal(collisionCli1.json?.code, 'INPUT_COLLISION');
+  assert.deepEqual(readdirSync(isolatedTmp), [], '覆盖片子原有文件（CLI）后临时目录必须清净');
+  assert.throws(
+    () =>
+      runReplica(filmWithExistingInput, {
+        plan: { steps: [{ id: 'never', argv: ['probe'], expect_exit: 0 }] },
+        inputs: [validA],
+        vsBin: markerStub,
+        env: tmpEnv,
+      }),
+    (err) => err?.ruleCode === 'INPUT_COLLISION',
+    '覆盖片子原有 .replica-inputs/source.json 必须报 INPUT_COLLISION',
+  );
+  assert.equal(existsSync(stepMarker), false);
+  assert.equal(diffSnapshots(beforeCollisionFilm1, snapshot(filmWithExistingInput)).identical, true);
+
+  const filmWithBlockingFile = join(dir, 'film-collision-dir');
+  cpSync(fx.filmDir, filmWithBlockingFile, { recursive: true });
+  writeFileSync(join(filmWithBlockingFile, REPLICA_INPUTS_DIR), 'not-a-dir\n', 'utf8');
+  const beforeCollisionFilm2 = snapshot(filmWithBlockingFile);
+  const collisionCli2 = runCli(
+    ['replica', 'run', '--film', filmWithBlockingFile, '--plan', safePlan, '--input', validA, '--json'],
+    tmpEnv,
+  );
+  assert.equal(collisionCli2.status, 3, `片子已有同名普通文件 .replica-inputs（CLI）必须退出 3：${collisionCli2.stdout}`);
+  assert.equal(collisionCli2.json?.code, 'INPUT_COLLISION');
+  assert.deepEqual(readdirSync(isolatedTmp), [], '片子已有同名普通文件 .replica-inputs（CLI）后临时目录必须清净');
+  assert.throws(
+    () =>
+      runReplica(filmWithBlockingFile, {
+        plan: { steps: [{ id: 'never', argv: ['probe'], expect_exit: 0 }] },
+        inputs: [validA],
+        vsBin: markerStub,
+        env: tmpEnv,
+      }),
+    (err) => err?.ruleCode === 'INPUT_COLLISION',
+    '片子已有同名普通文件 .replica-inputs 时必须报 INPUT_COLLISION',
+  );
+  assert.equal(existsSync(stepMarker), false);
+  assert.equal(diffSnapshots(beforeCollisionFilm2, snapshot(filmWithBlockingFile)).identical, true);
+
+  // 大小写不敏感文件系统（如 macOS APFS）上不同大小写同名文件在落盘阶段也必须拒收且清净临时目录（子进程传 tmpEnv，确保 os.tmpdir() 落在 isolatedTmp）
+  const probeCaseA = join(isolatedTmp, 'CaseProbe.tmp');
+  writeFileSync(probeCaseA, 'x', 'utf8');
+  const isCaseInsensitiveFs = existsSync(join(isolatedTmp, 'caseprobe.tmp'));
+  rmSync(probeCaseA, { force: true });
+  if (isCaseInsensitiveFs) {
+    const caseUpper = join(extDir, 'MixedCase.json');
+    const caseLower = join(extDir2, 'mixedcase.json');
+    writeFileSync(caseUpper, '{"case":"upper"}\n', 'utf8');
+    writeFileSync(caseLower, '{"case":"lower"}\n', 'utf8');
+    const apfsCli = runCli(
+      ['replica', 'run', '--film', fx.filmDir, '--plan', safePlan, '--input', caseUpper, '--input', caseLower, '--json'],
+      tmpEnv,
+    );
+    assert.equal(apfsCli.status, 3, `APFS 大小写冲突（CLI）必须退出 3：${apfsCli.stdout}`);
+    assert.equal(apfsCli.json?.code, 'INPUT_COLLISION');
+    assert.deepEqual(readdirSync(isolatedTmp), [], '落盘阶段冲突后子进程快照与复制品临时目录必须清净');
+    assert.throws(
+      () =>
+        runReplica(fx.filmDir, {
+          plan: { steps: [{ id: 'never', argv: ['probe'], expect_exit: 0 }] },
+          inputs: [caseUpper, caseLower],
+          vsBin: markerStub,
+          env: tmpEnv,
+        }),
+      (err) => err?.ruleCode === 'INPUT_COLLISION',
+      '大小写不敏感文件系统上同名冲突必须在落盘前报 INPUT_COLLISION',
+    );
+    assert.equal(existsSync(stepMarker), false);
+  }
+
+  // 红线：即使带了 --input，步骤参数用片外绝对路径或 .. 越界仍报 STEP_PATH_FORBIDDEN
+  const absPlan = join(dir, 'plan-abs-with-input.json');
+  writeFileSync(
+    absPlan,
+    JSON.stringify({ steps: [{ id: 'abs-step', argv: ['deliver', 'prepare', '.', validA, '--json'], expect_exit: 0 }] }),
+    'utf8',
+  );
+  const absRes = runCli(
+    ['replica', 'run', '--film', fx.filmDir, '--plan', absPlan, '--input', validA, '--json'],
+    tmpEnv,
+  );
+  assert.equal(absRes.status, 3, `步骤含片外绝对路径必须退出 3：${absRes.stdout}`);
+  assert.equal(absRes.json?.code, 'STEP_PATH_FORBIDDEN');
+  assert.deepEqual(readdirSync(isolatedTmp), []);
+
+  const escapePlan = join(dir, 'plan-escape-with-input.json');
+  writeFileSync(
+    escapePlan,
+    JSON.stringify({ steps: [{ id: 'escape-step', argv: ['deliver', 'prepare', '.', '../../../outside.json', '--json'], expect_exit: 0 }] }),
+    'utf8',
+  );
+  const escapeRes = runCli(
+    ['replica', 'run', '--film', fx.filmDir, '--plan', escapePlan, '--input', validA, '--json'],
+    tmpEnv,
+  );
+  assert.equal(escapeRes.status, 3, `步骤含 .. 越界路径必须退出 3：${escapeRes.stdout}`);
+  assert.equal(escapeRes.json?.code, 'STEP_PATH_FORBIDDEN');
+  assert.deepEqual(readdirSync(isolatedTmp), []);
+
+  // 不带 --input 时行为与改前一致，inputs 为空数组且 verify 通过
+  const noInputRun = runReplica(fx.filmDir, {
+    planPath: safePlan,
+    repoRoot: repoDir,
+    scriptsDir,
+    env: tmpEnv,
+  });
+  assert.equal(noInputRun.exitCode, 0, JSON.stringify(noInputRun.report.failure_reasons));
+  assert.deepEqual(noInputRun.report.inputs, []);
+  const noInputVerify = verifyReplica({
+    reportPath: noInputRun.report_path,
+    repoRoot: repoDir,
+    scriptsDir,
+    env: tmpEnv,
+  });
+  assert.equal(noInputVerify.exitCode, 0, JSON.stringify(noInputVerify));
+
+  assert.equal(diffSnapshots(beforeFilm, snapshot(fx.filmDir)).identical, true);
+  assert.equal(diffSnapshots(beforeApprovals, snapshot(fx.approvalsDir)).identical, true);
+  assert.equal(diffSnapshots(beforeLib, snapshot(fx.videoLibraryDir)).identical, true);
+  const stateDiff = diffSnapshots(beforeState, snapshot(stateDir));
+  assert.deepEqual(stateDiff.removed, []);
+  assert.deepEqual(stateDiff.changed, []);
+  assert.ok(stateDiff.added.every((p) => p.startsWith('replica/')));
+});
+
+test('SC4 --input 文档与帮助输出（#1144）：docs/replica.md 与 replica --help 写明用法、目录位置、相对路径与不放宽路径检查', () => {
+  const replicaDoc = readFileSync(join(SKILL_ROOT, 'docs', 'replica.md'), 'utf8');
+  for (const needle of [
+    '--input',
+    REPLICA_INPUTS_DIR,
+    '相对路径',
+    'STEP_PATH_FORBIDDEN',
+    'inputs[]',
+    'source_path',
+    'replica_path',
+    'bytes',
+    'sha256',
+  ]) {
+    assert.ok(replicaDoc.includes(needle), `docs/replica.md 缺少「${needle}」`);
+  }
+
+  for (const helpArgs of [['replica', '--help'], ['replica', 'run', '--help']]) {
+    const helpRes = runCli(helpArgs);
+    assert.equal(helpRes.status, 0, `${helpArgs.join(' ')} 应退出 0`);
+    for (const needle of ['--input', REPLICA_INPUTS_DIR, '相对路径', 'STEP_PATH_FORBIDDEN']) {
+      assert.ok(helpRes.stdout.includes(needle), `${helpArgs.join(' ')} 输出缺少「${needle}」：${helpRes.stdout}`);
+    }
   }
 });
