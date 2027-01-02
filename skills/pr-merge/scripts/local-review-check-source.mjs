@@ -49,19 +49,50 @@ export function workerAddress(worker) {
   return device && device !== 'local' ? device + '::' + remote : remote
 }
 
-function latestDigest(db, lead, id, after, parseResult) {
-  const rows = db.prepare(`SELECT u.content AS request, r.content AS response
+function *digestHistory(db, lead, id, after, parseResult) {
+  const rows = db.prepare(`SELECT u.content AS request, r.content AS response, r.created_at AS time, u.rowid AS position
     FROM messages u LEFT JOIN messages r ON r.session_id=u.session_id AND r.role='tool_result'
       AND r.tool_use_id=u.tool_use_id AND r.rewind_at IS NULL AND r.rowid>u.rowid
     WHERE u.session_id=? AND u.role='tool_use' AND u.rewind_at IS NULL
       AND u.rowid>? AND u.content LIKE '%get_task_digest%' ORDER BY u.rowid DESC, r.rowid DESC`)
   for (const row of rows.iterate(lead, after)) {
     if (digestTarget(row.request) !== id) continue
-    const result = parseResult(row.response)
-    if (result?.ok !== true || result.session_id !== id || !result.current_route?.provider_id) break
-    return result
+    yield { result: parseResult(row.response), time: row.time, position: row.position }
   }
+}
+
+function latestDigest(db, lead, id, after, parseResult) {
+  const [entry] = digestHistory(db, lead, id, after, parseResult)
+  const result = entry?.result
+  if (result?.ok === true && result.session_id === id && result.current_route?.provider_id) return entry
   throw new Error('请在回报后用 get_task_digest 重新读取实际作者、审查员和测试员，缺少可核实的宿主回执')
+}
+
+function linkedTo(result, ref) {
+  return String(result.pr_status).split(';').some(line => line.trim().split(/\s+/)[1]?.toLowerCase() === ref.toLowerCase())
+}
+
+function exactRoute(a, b) {
+  return ['harness', 'model', 'provider_id', 'effort'].every(key =>
+    typeof a?.[key] === 'string' && a[key].trim() && a[key] === b?.[key])
+}
+
+function authorEvidence(db, lead, latest, ref, raw, authors, parseResult) {
+  const { session_id: id, current_route: current } = latest.result
+  const same = authors.map(value => JSON.parse(value)).filter(item => item.session_id === id)
+  const supplied = JSON.parse(raw).current_route
+  if (same.length < 2 || exactRoute(supplied, current)) return { writer: current, origin: '最新回执' }
+  if (!same.some(item => exactRoute(item.current_route, current))) throw new Error('缺少当前引擎的最新作者回执')
+  for (const { result, position, time } of digestHistory(db, lead, id, 0, parseResult)) {
+    if (result?.ok !== true || result.session_id !== id || !linkedTo(result, ref)) continue
+    if (position < latest.position && exactRoute(supplied, result.current_route)) {
+      return { writer: result.current_route, origin: '历史回执 ' + time }
+    }
+    if (exactRoute(supplied, result.last_route_change?.from)) {
+      return { writer: result.last_route_change.from, origin: '换引擎记录' }
+    }
+  }
+  throw new Error('会话回执与宿主实际来源不符，找不到旧作者的宿主记录')
 }
 
 export function verifySource(db, worker, receipts, route, after, parseResult) {
@@ -71,22 +102,23 @@ export function verifySource(db, worker, receipts, route, after, parseResult) {
   if ([local, remote].includes(authorId.split('::').at(-1))) throw new Error('审测会话不能是作者本人')
   const parent = db.prepare('SELECT agent_kind AS harness, model FROM sessions WHERE id=?').get(lead)
   const controller = seat(parent, '派工主控')
-  const author = latestDigest(db, lead, authorId, after, parseResult)
+  const latest = latestDigest(db, lead, authorId, after, parseResult)
+  const author = latest.result
   if (/^lead-/i.test(String(author.title ?? '').trim()) || author.current_route.model_group?.id === 'praise-decide') {
     throw new Error('多单主控不能代替实际作者，请读取写代码的执行会话')
   }
   const ref = receipts.repo.split('/')[1] + '#' + receipts.pr
-  if (!String(author.pr_status).split(';').some(line => line.trim().split(/\s+/)[1]?.toLowerCase() === ref.toLowerCase())) {
+  if (!linkedTo(author, ref)) {
     throw new Error('实际作者回执未关联当前 PR')
   }
   const actorId = workerAddress(worker)
-  const actor = latestDigest(db, lead, actorId, after, parseResult)
+  const actor = latestDigest(db, lead, actorId, after, parseResult).result
   if ('phase' in actor && !['finished', 'idle', 'completed'].includes(actor.phase)) {
     throw new Error(role + ' 回执阶段未完成')
   }
   const actual = actor.current_route
-  const writer = author.current_route
-  for (const [key, result] of [['author', author], [role, actor]]) {
+  const { writer, origin } = authorEvidence(db, lead, latest, ref, receipts['author-digest'], receipts.authors, parseResult)
+  for (const [key, result] of [['author', { session_id: authorId, current_route: writer }], [role, actor]]) {
     const raw = receipts[key + '-digest']
     if (key === 'tester' && !raw) continue
     const claimed = digestRoute(raw, key, result.session_id)
@@ -98,7 +130,7 @@ export function verifySource(db, worker, receipts, route, after, parseResult) {
     }
   }
   if (role === 'reviewer') assertIndependent(writer, actual)
-  for (const [id, observed] of [[authorId, writer], [actorId, actual]]) {
+  for (const [id, observed] of [[authorId, author.current_route], [actorId, actual]]) {
     const localSeat = db.prepare('SELECT agent_kind AS harness, model FROM sessions WHERE id=?').get(id)
     // 远端会话只有派工方读回的宿主记录，没有本地会话行。
     if (!localSeat && (id === authorId || remote)) continue
@@ -116,8 +148,8 @@ export function verifySource(db, worker, receipts, route, after, parseResult) {
   }
   const config = JSON.parse(readFileSync(new URL('../../../sync/model-groups.routes.json', import.meta.url), 'utf8'))
   verifyRoutedCandidate(actual, route, config)
-  return JSON.stringify([lead, controller, authorId, writer.harness, writer.model, writer.provider_id, writer.effort,
-    actorId, actual.harness, actual.model, actual.provider_id, actual.effort, group])
+  return { origin, identity: [lead, controller, authorId, writer.harness, writer.model, writer.provider_id, writer.effort,
+    actorId, actual.harness, actual.model, actual.provider_id, actual.effort, group] }
 }
 
 export function verifyRoutedCandidate(actual, route, { routes, modelEfforts }) {
