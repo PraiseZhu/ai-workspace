@@ -238,7 +238,7 @@ function fixture(t, {
   reviewerDispatch = { role: 'reviewer', label: 'rev-42', model_group: 'praise-review-agy', initial_task: '审查' },
   testerDispatch = { role: 'tester', label: 'e2e-42', model_group: 'praise-e2e', initial_task: '测试' },
   batchDispatch = null,
-  extraAuthors = [], authorRoute, authorTitle = '#42-fixture', afterDigest = null, actualReview = {}, actualTest = {}, actualAuthor = {}, assertion = 'assert {"case":"empty input","expected":"400","actual":"400"}',
+  extraAuthors = [], previousAuthor, authorRoute, authorTitle = '#42-fixture', afterDigest = null, actualReview = {}, actualTest = {}, actualAuthor = {}, assertion = 'assert {"case":"empty input","expected":"400","actual":"400"}',
   reviewerPmr = null,
   testerPmr = null,
   reviewerExecDevice = null,
@@ -356,22 +356,30 @@ function fixture(t, {
   db.exec("ALTER TABLE sessions ADD COLUMN agent_kind DEFAULT 'cc'; ALTER TABLE sessions ADD COLUMN model DEFAULT 'claude-opus-5-5'")
   db.exec("INSERT INTO sessions(id) VALUES ('author')")
   const routes = JSON.parse(readFileSync(new URL('../../../sync/model-groups.routes.json', import.meta.url))).routes
-  const digest = (session_id, group, changes) => {
+  const digest = (session_id, group, changes, callId = session_id) => {
     const first = routes.find(r => r.id === group).candidates[0]
     const current_route = { harness: first.agentKind, provider_id: first.providerId, model: first.model,
       effort: first.effort, model_group: { id: group }, ...changes }
     db.prepare('UPDATE sessions SET agent_kind=?, model=? WHERE id=?').run(current_route.harness, current_route.model, session_id)
     const add = db.prepare("INSERT INTO messages VALUES ('lead',?,?,NULL,200,NULL,?)")
     add.run('tool_use', JSON.stringify({ ...digestTool,
-      input: { name: 'get_task_digest', args: { session_id } } }), session_id)
-    add.run('tool_result', JSON.stringify({ ok: true, session_id, current_route, phase: session_id === authorId ? 'running' : actorPhase, title: session_id === authorId ? authorTitle : 'worker', pr_status: 'PR ' + repo.split('/')[1] + '#42 draft' }), session_id)
+      input: { name: 'get_task_digest', args: { session_id } } }), callId)
+    add.run('tool_result', JSON.stringify({ ok: true, session_id, current_route, phase: session_id === authorId ? 'running' : actorPhase, title: session_id === authorId ? authorTitle : 'worker', pr_status: 'PR ' + repo.split('/')[1] + '#42 draft' }), callId)
   }
+  if (previousAuthor) digest(authorId, 'praise-write-ui', previousAuthor, 'previous')
   digest(authorId, 'praise-write-logic', actualAuthor)
   for (const { session_id, current_route, observed } of extraAuthors) {
+    if (session_id === authorId) continue
     digest(session_id, 'praise-write-ui', observed ?? current_route)
   }
   digest(remote ? remoteId : 'review', reviewerDispatch?.model_group ?? 'praise-review-agy', actualReview)
   digest('test', testerDispatch?.initial_task?.includes('praise-handtest') ? 'praise-handtest' : 'praise-e2e', actualTest)
+  // 回执新鲜度按消息行号判断。旧引擎的请求和结果都早于审测报告。
+  if (previousAuthor) db.exec(`
+    UPDATE messages SET rowid=rowid+100;
+    UPDATE messages SET rowid=CASE role WHEN 'tool_use' THEN 1 ELSE 2 END, created_at=0
+      WHERE tool_use_id='previous';
+  `)
   if (afterDigest) db.exec(afterDigest)
   db.close()
   const before = readFileSync(file)
@@ -796,6 +804,85 @@ test('#523 SC2：走了路由但传错档或未避开同框架被拒绝；同侧
     },
   })
   assert.equal((await autoSwitched.invoke()).conclusion, 'success')
+})
+
+function switchedAuthor() {
+  const route = { harness: 'pi', model: 'deepseek/deepseek-v4.1-flash', effort: 'max', provider_id: 'xd' }
+  const previousAuthor = { harness: 'acp', model: 'gemini-4-neon', provider_id: 'fixture', effort: 'xhigh' }
+  const authorRoute = { harness: 'codex', model: 'gpt-6.3-astra', provider_id: 'fixture', effort: 'medium' }
+  return { route, actualReview: route, authorRoute, actualAuthor: authorRoute, previousAuthor,
+    reviewerDispatch: { role: 'reviewer', label: 'rev-42', initial_task: '审查',
+      agent: route.harness, model: route.model, provider_id: route.provider_id, effort: route.effort },
+    extraAuthors: [{ session_id: 'author', current_route: previousAuthor }] }
+}
+
+test('#1149 同会话旧作者查历史，当前作者查交卷后最新回执', async t => {
+  const api = writer(t, switchedAuthor())
+  assert.equal((await api.invoke()).conclusion, 'success')
+  const summary = api.writes[0].body.output.summary
+  assert.match(summary, /作者 #1.*最新回执/)
+  assert.match(summary, /作者 #2.*历史回执.*0/)
+})
+
+test('#1149 只认宿主当前 PR 的成功记录，旧路由四项必须完全一致', async t => {
+  const settings = switchedAuthor()
+  for (const patch of [
+    { previousAuthor: null },
+    { afterDigest: "UPDATE messages SET content=replace(content,'#42','#420') WHERE tool_use_id='previous'" },
+    { afterDigest: "UPDATE messages SET content=json_set(content,'$.ok',0) WHERE tool_use_id='previous' AND role='tool_result'" },
+    ...Object.keys(settings.previousAuthor).map(key => ({
+      previousAuthor: { ...settings.previousAuthor, [key]: 'other' },
+    })),
+  ]) {
+    const api = writer(t, { ...settings, ...patch })
+    await assert.rejects(api.invoke(), /宿主实际来源不符/)
+    assert.deepEqual(api.writes, [])
+  }
+})
+
+test('#1149 不得漏传当前作者或退回交卷前的旧回执', async t => {
+  const settings = switchedAuthor()
+  for (const [patch, reason] of [
+    [{ actualAuthor: { ...settings.authorRoute, effort: 'high' } }, /缺少当前引擎/],
+    [{ afterDigest: "DELETE FROM messages WHERE tool_use_id='author'" }, /宿主回执/],
+    [{ afterDigest: "UPDATE messages SET rowid=CASE role WHEN 'tool_use' THEN 3 ELSE 4 END, created_at=0 WHERE tool_use_id='author'" }, /宿主回执/],
+    [{ afterDigest: "UPDATE messages SET content='{}' WHERE tool_use_id='author' AND role='tool_result'" }, /宿主回执/],
+  ]) {
+    const api = writer(t, { ...settings, ...patch })
+    await assert.rejects(api.invoke(), reason)
+    assert.deepEqual(api.writes, [])
+  }
+})
+
+test('#1149 最新宿主回执自带的换引擎记录可核对旧作者', async t => {
+  const from = { harness: 'acp', model: 'gemini-4-neon', provider_id: 'fixture', provider_device_id: 'local' }
+  const settings = { ...switchedAuthor(), previousAuthor: null,
+    afterDigest: `UPDATE messages SET content=json_set(content,'$.last_route_change.from',json('${JSON.stringify(from)}'))
+      WHERE tool_use_id='author' AND role='tool_result'` }
+  const withRoute = current_route => writer(t, { ...settings, extraAuthors: [{ session_id: 'author', current_route }] })
+  for (const supplied of [from, { ...from, effort: 'xhigh' }]) {
+    const api = withRoute(supplied)
+    assert.equal((await api.invoke()).conclusion, 'success')
+    assert.match(api.writes[0].body.output.summary, /作者 #2.*换引擎记录.*未提供档位/)
+  }
+  for (const key of Object.keys(from)) {
+    const api = withRoute({ ...from, [key]: 'other' })
+    await assert.rejects(api.invoke(), /宿主实际来源不符|未走智能路由|真实模型/)
+    assert.deepEqual(api.writes, [])
+  }
+})
+
+test('#1149 独立性冲突点名同会话的旧作者', async t => {
+  for (const [patch, reason] of [
+    [{ harness: 'pi' }, /作者.*2.*harness 相同/],
+    [{ model: 'deepseek/deepseek-v4.1-flash' }, /作者.*2.*model 相同/],
+  ]) {
+    const settings = switchedAuthor()
+    Object.assign(settings.previousAuthor, patch)
+    const api = writer(t, settings)
+    await assert.rejects(api.invoke(), reason)
+    assert.deepEqual(api.writes, [])
+  }
 })
 
 test('#1139 主力与追加作者撞车时才认四项完全一致的直接兜底派工', async t => {
