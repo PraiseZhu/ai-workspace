@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join, relative } from 'node:path';
-import { sha256File } from '../scripts/lib/film.mjs';
+import { LEGACY_MIGRATION_MARKER, sha256File } from '../scripts/lib/film.mjs';
 import { recordCanaryObservation } from '../scripts/lib/exam.mjs';
 import { filmKey, qcKeysDir, writePng } from '../scripts/lib/qc-vision.mjs';
 import { CAPABILITY_THRESHOLDS } from '../scripts/lib/readiness.mjs';
@@ -872,4 +872,265 @@ test('硬停保底回归：pre_budget 超限时即使片内自动发现的能力
   assert.ok(out.issues.some((i) => i.category === 'pre_budget' && i.code === 'PRE_BUDGET_EXCEEDED'));
   assert.ok(out.risks.some((r) => r.code === 'CAPABILITY_READ_ERROR'));
   assert.ok(out.risks.some((r) => r.code === 'APPROVAL_CARRYOVER_READ_ERROR'));
+});
+
+test('跨来源防穿透回归：资料库与片内 vision-records 错路由对照题不计命中、跨来源重复 pack 不重复计数、双路单席有效率不足准确指出失败路由', (t) => {
+  // 1) 新片（仅 video-qc-b）仅有非必需路由 video-qc 的对照题命中（分别来自 canary-health.json 与片内 vision-records.jsonl）
+  //    两种路径都必须忽略错路由观测、报 CANARY_EVIDENCE_MISSING 且 capability_ready=false
+  for (const sourceKind of ['canary_health', 'vision_records']) {
+    const fx = buildCapabilityFixture(t, { likenessDefectCount: 10, programTrusted: true, motionTrusted: true });
+    const planOut = JSON.parse(runVs(['plan', '--film', fx.filmDir, '--json'], fx.env).stdout);
+    for (const shotId of planOut.sample_shots) {
+      writeJson(join(fx.filmDir, 'qc', shotId, 'v1', 'report.json'), { kind: 'keyframe', verdict: 'pass' });
+      writeJson(join(fx.filmDir, 'qc', shotId, 'v2', 'report.json'), { kind: 'video', verdict: 'pass' });
+    }
+    const carryoverPath = join(fx.root, 'carryover-ok.json');
+    writeJson(carryoverPath, {
+      schema: 1,
+      film_json_sha256: fx.filmJsonSha,
+      drills: {
+        adopt_character_ref: { status: 'passed', g0_verified: true, egress_verified: true },
+        single_shot_upgrade: { status: 'passed', g0_verified: true, egress_verified: true },
+      },
+    });
+    const trialsPath = join(fx.root, 'trials-no-hands-canary.jsonl');
+    const rows = [];
+    for (let i = 1; i <= 5; i += 1) {
+      rows.push({ category: 'hands', route: 'video-qc-b', pack_id: `hb-${i}`, valid: true, model_readback: MODEL_QC_B });
+      rows.push({
+        category: 'likeness',
+        route: 'video-qc-b',
+        pack_id: `lb-${i}`,
+        valid: true,
+        canary: 'caught',
+        canary_item: 'L01',
+        model_readback: MODEL_QC_B,
+      });
+      rows.push({ category: 'motion', route: 'program', pack_id: `mb-${i}`, valid: true });
+      rows.push({ category: 'program', route: 'program', pack_id: `pb-${i}`, valid: true });
+    }
+    writeJsonl(trialsPath, rows);
+
+    if (sourceKind === 'canary_health') {
+      recordCanaryObservation({
+        libDir: fx.libDir,
+        suite: 'hands',
+        itemId: 'hands-01',
+        sessionId: 'sess-wrong-route',
+        packId: 'wrong-health-p1',
+        route: 'video-qc',
+        outcome: 'caught',
+      });
+    } else {
+      const packId = 'wrong-replay-p1';
+      writeJson(join(qcKeysDir(fx.libDir), filmKey(fx.filmDir), 'S06', 'v1', packId, 'key.json'), {
+        schema: 1,
+        pack_id: packId,
+        shot: 'S06',
+        attempt: 1,
+        kind: 'keyframe',
+        canary: { suite: 'hands', exam_item: 'hands-01' },
+      });
+      writeJsonl(join(fx.filmDir, 'qc', 'S06', 'v1', 'vision-records.jsonl'), [
+        {
+          seq: 1,
+          route: 'video-qc',
+          verifier_session: 'sess-wrong-replay',
+          pack_id: packId,
+          valid: true,
+          reasons: [],
+          canary: 'caught',
+          recorded_at: '2027-01-01T00:01:00.000Z',
+        },
+      ]);
+    }
+
+    const res = runVs(
+      ['ready', '--film', fx.filmDir, '--gate', 'g0', '--trials', trialsPath, '--carryover-report', carryoverPath, '--json'],
+      fx.env,
+    );
+    assert.equal(res.status, 0, `${sourceKind}: ${res.stdout}${res.stderr}`);
+    const out = JSON.parse(res.stdout);
+    assert.equal(out.capability_ready, false, `${sourceKind}: 错路由对照题不得让 capability_ready=true`);
+    assert.equal(out.capability.categories.hands.canary.total_shown, 0, `${sourceKind}: total_shown 应为 0`);
+    assert.equal(out.capability.categories.hands.canary.hit_rate, null, `${sourceKind}: hit_rate 应为 null`);
+    assert.equal(out.capability.categories.hands.canary.off_route_ignored, 1, `${sourceKind}: 应记 1 条错路由忽略`);
+    assert.ok(
+      out.risks.some((r) => r.category === 'hands' && r.code === 'CANARY_EVIDENCE_MISSING'),
+      `${sourceKind}: 应报 CANARY_EVIDENCE_MISSING`,
+    );
+  }
+
+  // 2) 跨来源重复计数防穿透：9 个唯一 hands 包命中 8 个（88.89%），其中 1 个已命中包同时存在于
+  //    canary-health.json 与片内 vision-records.jsonl，去重后仍为 8/9=88.89%（CANARY_HIT_RATE_LOW）
+  {
+    const fx = buildCapabilityFixture(t, { likenessDefectCount: 10, programTrusted: true, motionTrusted: true });
+    const planOut = JSON.parse(runVs(['plan', '--film', fx.filmDir, '--json'], fx.env).stdout);
+    for (const shotId of planOut.sample_shots) {
+      writeJson(join(fx.filmDir, 'qc', shotId, 'v1', 'report.json'), { kind: 'keyframe', verdict: 'pass' });
+      writeJson(join(fx.filmDir, 'qc', shotId, 'v2', 'report.json'), { kind: 'video', verdict: 'pass' });
+    }
+    const carryoverPath = join(fx.root, 'carryover-dup.json');
+    writeJson(carryoverPath, {
+      schema: 1,
+      film_json_sha256: fx.filmJsonSha,
+      drills: {
+        adopt_character_ref: { status: 'passed', g0_verified: true, egress_verified: true },
+        single_shot_upgrade: { status: 'passed', g0_verified: true, egress_verified: true },
+      },
+    });
+    const trialsPath = join(fx.root, 'trials-9-packs.jsonl');
+    const rows = [];
+    for (let i = 1; i <= 9; i += 1) {
+      rows.push({
+        category: 'hands',
+        route: 'video-qc-b',
+        pack_id: `hp-${i}`,
+        valid: true,
+        canary: i <= 8 ? 'caught' : 'missed',
+        canary_item: 'hands-01',
+        model_readback: MODEL_QC_B,
+      });
+    }
+    for (let i = 1; i <= 5; i += 1) {
+      rows.push({
+        category: 'likeness',
+        route: 'video-qc-b',
+        pack_id: `lp-${i}`,
+        valid: true,
+        canary: 'caught',
+        canary_item: 'L01',
+        model_readback: MODEL_QC_B,
+      });
+      rows.push({ category: 'motion', route: 'program', pack_id: `mp-${i}`, valid: true });
+      rows.push({ category: 'program', route: 'program', pack_id: `pp-${i}`, valid: true });
+    }
+    writeJsonl(trialsPath, rows);
+
+    // 同一个已命中包 hp-1 同时写入资料库 canary-health.json 与片内 vision-records.jsonl
+    recordCanaryObservation({
+      libDir: fx.libDir,
+      suite: 'hands',
+      itemId: 'hands-01',
+      sessionId: 'sess-overlap-1',
+      packId: 'hp-1',
+      route: 'video-qc-b',
+      outcome: 'caught',
+    });
+    writeJson(join(qcKeysDir(fx.libDir), filmKey(fx.filmDir), 'S06', 'v1', 'hp-1', 'key.json'), {
+      schema: 1,
+      pack_id: 'hp-1',
+      shot: 'S06',
+      attempt: 1,
+      kind: 'keyframe',
+      canary: { suite: 'hands', exam_item: 'hands-01' },
+    });
+    writeJsonl(join(fx.filmDir, 'qc', 'S06', 'v1', 'vision-records.jsonl'), [
+      {
+        seq: 1,
+        route: 'video-qc-b',
+        verifier_session: 'sess-overlap-1',
+        pack_id: 'hp-1',
+        valid: true,
+        reasons: [],
+        canary: 'caught',
+        recorded_at: '2027-01-01T00:01:00.000Z',
+      },
+    ]);
+
+    const res = runVs(
+      ['ready', '--film', fx.filmDir, '--gate', 'g0', '--trials', trialsPath, '--carryover-report', carryoverPath, '--json'],
+      fx.env,
+    );
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    const out = JSON.parse(res.stdout);
+    assert.equal(out.capability_ready, false);
+    assert.equal(out.capability.categories.hands.canary.total_shown, 9);
+    assert.equal(out.capability.categories.hands.canary.total_caught, 8);
+    assert.equal(out.capability.categories.hands.canary.hit_rate, 0.8889);
+    assert.equal(out.capability.categories.hands.canary.duplicate_skipped, 2);
+    assert.ok(out.risks.some((r) => r.category === 'hands' && r.code === 'CANARY_HIT_RATE_LOW'));
+  }
+
+  // 3) 迁入双路片：video-qc 有效率 4/5=80%、video-qc-b 有效率 5/5=100%（综合 9/10=90%）
+  //    hands 与 likeness 的 summary 与 reason 均准确指出失败路由 video-qc=80.0%（4/5），不误报「90.0% 低于 90%」
+  {
+    const fx = buildCapabilityFixture(t, { likenessDefectCount: 10, programTrusted: true, motionTrusted: true });
+    // 写入迁入双路片标记文件
+    const film = readJson(fx.filmPath);
+    writeJson(join(fx.filmDir, LEGACY_MIGRATION_MARKER), {
+      schema: 1,
+      mode: 'legacy-migrate',
+      codename: film.codename,
+      film_sha256: fx.filmJsonSha,
+      migrated_at: '2027-01-01T00:00:00.000Z',
+      preserve_legacy_rules: {
+        legacy_slots: true,
+        legacy_egress: true,
+        legacy_dual_qc: true,
+        canary_version: false,
+      },
+    });
+
+    const trialsPath = join(fx.root, 'trials-dual-route.jsonl');
+    const rows = [];
+    for (let i = 1; i <= 5; i += 1) {
+      rows.push({
+        category: 'hands',
+        route: 'video-qc',
+        pack_id: `hd-a-${i}`,
+        valid: i <= 4,
+        canary: 'caught',
+        canary_item: 'hands-01',
+        model_readback: MODEL_QC,
+      });
+      rows.push({
+        category: 'hands',
+        route: 'video-qc-b',
+        pack_id: `hd-b-${i}`,
+        valid: true,
+        canary: 'caught',
+        canary_item: 'hands-01',
+        model_readback: MODEL_QC_B,
+      });
+      rows.push({
+        category: 'likeness',
+        route: 'video-qc',
+        pack_id: `ld-a-${i}`,
+        valid: i <= 4,
+        canary: 'caught',
+        canary_item: 'L01',
+        model_readback: MODEL_QC,
+      });
+      rows.push({
+        category: 'likeness',
+        route: 'video-qc-b',
+        pack_id: `ld-b-${i}`,
+        valid: true,
+        canary: 'caught',
+        canary_item: 'L01',
+        model_readback: MODEL_QC_B,
+      });
+      rows.push({ category: 'motion', route: 'program', pack_id: `md-${i}`, valid: true });
+      rows.push({ category: 'program', route: 'program', pack_id: `pd-${i}`, valid: true });
+    }
+    writeJsonl(trialsPath, rows);
+
+    const res = runVs(['ready', '--film', fx.filmDir, '--gate', 'g0', '--trials', trialsPath, '--json'], fx.env);
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    const out = JSON.parse(res.stdout);
+    for (const cat of ['hands', 'likeness']) {
+      const risk = out.risks.find((r) => r.category === cat && r.code === 'TRIAL_VALID_RATE_LOW');
+      const disp = out.pending_dispositions.find((d) => d.category === cat && d.code === 'TRIAL_VALID_RATE_LOW');
+      assert.ok(risk, `${cat} 应报 TRIAL_VALID_RATE_LOW`);
+      assert.ok(disp, `${cat} 应有待主控处置项`);
+      assert.match(risk.summary, /video-qc=80\.0%（4\/5）/);
+      assert.doesNotMatch(risk.summary, /90\.0%（9\/10）低于 90%/);
+      assert.match(disp.reason, /video-qc=80\.0%（4\/5）/);
+      assert.doesNotMatch(disp.reason, /90\.0%（9\/10）低于 90%/);
+      assert.deepEqual(risk.metrics.low_valid_routes, [
+        { route: 'video-qc', valid_packs: 4, trial_packs: 5, valid_rate: 0.8 },
+      ]);
+    }
+  }
 });

@@ -42,7 +42,7 @@ node skills/video-studio/scripts/vs.mjs ready --film <片子目录> --gate g0 [-
    - **达标线（按本片实际路由逐路核对并按 `route + pack_id` 去重）**：
      - 真实路由试答包数：本片每条必需路由均 **≥ 5 个不重复包**（`CAPABILITY_THRESHOLDS.min_trial_packs = 5`）；非本片路由的试答与对照题记录会被忽略（记入 `off_route_packs_ignored`），重复 `pack_id` 仅计一次（记入 `duplicate_packs_skipped`）；
      - 答卷有效率：综合与每条必需路由均 **≥ 90%**（`CAPABILITY_THRESHOLDS.valid_rate = 0.9`）；
-     - 对照题命中率（`hands` / `likeness`）：须存在有效对照题观测，且综合命中率与单题命中率均 **≥ 90%**（`CAPABILITY_THRESHOLDS.canary_hit_rate = 0.9`）、无停抽待复核题；若无任何对照题观测（`hit_rate === null`）记 `CANARY_EVIDENCE_MISSING`，绝不判能力已就绪。
+     - 对照题命中率（`hands` / `likeness`）：对资料库 `canary-health.json`、片内 `qc/*/v*/vision-records.jsonl` 与试答记录三类来源统一按本片必需路由筛选并按 `route + pack_id + 题号` 跨来源去重后聚合（非本片路由与跨来源重复观测不计入命中率，分别记入 `off_route_ignored` / `duplicate_skipped`）；须存在有效对照题观测，且综合命中率与单题命中率均 **≥ 90%**（`CAPABILITY_THRESHOLDS.canary_hit_rate = 0.9`）、无停抽待复核题；若无任何本片路由对照题观测（`hit_rate === null`）记 `CANARY_EVIDENCE_MISSING`，绝不判能力已就绪。
    - 只读读取资料库 `canary-health.json`（若片内已有 `qc/*/v*/vision-records.jsonl` 则做内存只读重放，绝不落盘），复用 `exam.mjs` 按会话去重的每题命中率、停抽状态与 `likeness` 样本不足（`insufficient_sample`）及 95% 置信区间。
    - 任一涉及类别不达标时，列出具体错误码（`CANARY_HIT_RATE_LOW`、`CANARY_EVIDENCE_MISSING`、`EXAM_INSUFFICIENT_SAMPLE`、`TRIAL_VALID_RATE_LOW`、`TRIAL_PACKS_INSUFFICIENT`、`EXAM_UNTRUSTED`）、实测数据、受影响镜头，并在 `pending_dispositions` 与 `paused_shot_types` 中按实际受影响镜头标记写明哪类镜头先停（如 `hands_visible`、`face_closeup`、`camera_move`；新片仅由 `face_closeup` 触发 `hands` 时按 `face_closeup` 报停），其余非受影响镜头照常开拍。
 2. **代表性样片清单（`representative_samples`）**：

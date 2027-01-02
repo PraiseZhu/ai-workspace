@@ -26,6 +26,7 @@ import {
   STATUS_INSUFFICIENT_SAMPLE,
   buildSuiteCanaryHealthSummary,
   evaluateSuiteRouteTrust,
+  extractCanarySessionId,
   isLikenessSuite,
   likenessSuiteForFilm,
   normalizeSuiteName,
@@ -386,12 +387,13 @@ function scanFilmQcDataReadOnly(filmDir, libDir, film, shots) {
   const likenessSuite = likenessSuiteForFilm(film);
   const visionTrials = { hands: [], likeness: [] };
   const programTrials = { program: [], motion: [] };
+  const canaryObservations = new Map();
   const sampleShotQc = new Map();
   let hasVisionRecordsFile = false;
 
   const qcStat = lstatSync(qcRoot, { throwIfNoEntry: false });
   if (!qcStat) {
-    return { visionTrials, programTrials, sampleShotQc, hasVisionRecordsFile };
+    return { visionTrials, programTrials, canaryObservations, sampleShotQc, hasVisionRecordsFile };
   }
   if (qcStat.isSymbolicLink() || !qcStat.isDirectory()) {
     throw new VsError(EXIT_CODES.ERROR, 'QC_DIR_INVALID', `qc 必须是普通目录：${qcRoot}`);
@@ -476,6 +478,30 @@ function scanFilmQcDataReadOnly(filmDir, libDir, film, shots) {
           for (const cat of cats) {
             visionTrials[cat].push(entry);
           }
+
+          const canaryOutcome = rec.canary === 'caught' || rec.canary === 'missed' ? rec.canary : null;
+          const keyCanaryItem =
+            typeof key?.canary?.exam_item === 'string' && key.canary.exam_item.trim()
+              ? key.canary.exam_item.trim()
+              : null;
+          if (canaryOutcome && keyCanarySuite && keyCanaryItem) {
+            const validMissed =
+              canaryOutcome !== 'missed' ||
+              (Array.isArray(rec.reasons) && rec.reasons.includes('CANARY_MISSED'));
+            const sessionId = extractCanarySessionId(rec);
+            if (validMissed && sessionId) {
+              if (!canaryObservations.has(keyCanarySuite)) canaryObservations.set(keyCanarySuite, []);
+              canaryObservations.get(keyCanarySuite).push({
+                suite: keyCanarySuite,
+                item_id: keyCanaryItem,
+                route,
+                pack_id: packId,
+                session_id: sessionId,
+                outcome: canaryOutcome,
+                source: 'vision_records',
+              });
+            }
+          }
         }
       }
 
@@ -530,13 +556,14 @@ function scanFilmQcDataReadOnly(filmDir, libDir, film, shots) {
     }
   }
 
-  return { visionTrials, programTrials, sampleShotQc, hasVisionRecordsFile };
+  return { visionTrials, programTrials, canaryObservations, sampleShotQc, hasVisionRecordsFile };
 }
 
 function emptyQcScan() {
   return {
     visionTrials: { hands: [], likeness: [] },
     programTrials: { program: [], motion: [] },
+    canaryObservations: new Map(),
     sampleShotQc: new Map(),
     hasVisionRecordsFile: false,
   };
@@ -552,7 +579,9 @@ function summarizeCanaryForSuite({
   libDir,
   suite,
   manifestSuite,
+  healthData = null,
   replayedSuites,
+  visionCanaryObs = [],
   explicitTrials,
   expectedRoutes = [],
   canaryHealthReadable = true,
@@ -560,27 +589,104 @@ function summarizeCanaryForSuite({
   const baseSummary =
     replayedSuites?.[suite] ||
     (canaryHealthReadable ? buildSuiteCanaryHealthSummary(libDir, suite, manifestSuite || null) : { suite, items: [] });
+
+  // 保留每道题来自 exam.mjs 的停抽/封存/撤下元数据，观测计数由三类来源统一按路由筛选与去重后重新聚合
   const itemMap = new Map();
   for (const item of baseSummary.items || []) {
-    itemMap.set(item.id, { ...item });
+    itemMap.set(item.id, {
+      ...item,
+      shown: 0,
+      caught: 0,
+      missed: 0,
+      hit_rate: null,
+    });
+  }
+
+  const unifiedObservations = [];
+
+  // 来源 1：资料库 canary-health.json 的带会话观测
+  const suiteHealthItems = healthData?.suites?.[suite]?.items;
+  if (suiteHealthItems && typeof suiteHealthItems === 'object') {
+    for (const [itemId, itemEntry] of Object.entries(suiteHealthItems)) {
+      if (!itemEntry || !Array.isArray(itemEntry.observations)) continue;
+      for (const obs of itemEntry.observations) {
+        if (!obs || (obs.outcome !== 'caught' && obs.outcome !== 'missed')) continue;
+        unifiedObservations.push({
+          item_id: itemId,
+          route: typeof obs.route === 'string' && obs.route.trim() ? obs.route.trim() : null,
+          pack_id: typeof obs.pack_id === 'string' && obs.pack_id.trim() ? obs.pack_id.trim() : null,
+          session_id: typeof obs.session_id === 'string' && obs.session_id.trim() ? obs.session_id.trim() : null,
+          outcome: obs.outcome,
+          source: 'canary_health',
+        });
+      }
+    }
+  }
+
+  // 来源 2：片内 qc/*/v*/vision-records.jsonl 的带路由对照题观测
+  for (const obs of visionCanaryObs || []) {
+    if (!obs || (obs.outcome !== 'caught' && obs.outcome !== 'missed')) continue;
+    unifiedObservations.push({
+      item_id: obs.item_id || null,
+      route: obs.route || null,
+      pack_id: obs.pack_id || null,
+      session_id: obs.session_id || null,
+      outcome: obs.outcome,
+      source: 'vision_records',
+    });
+  }
+
+  // 来源 3：显式 --trials 或片内 qc/readiness-trials.jsonl 的对照题观测
+  for (const rec of explicitTrials || []) {
+    if (rec.canary !== 'caught' && rec.canary !== 'missed') continue;
+    unifiedObservations.push({
+      item_id: rec.canary_item || null,
+      route: rec.route || null,
+      pack_id: rec.pack_id || null,
+      session_id: null,
+      outcome: rec.canary,
+      source: 'trial_file',
+    });
   }
 
   const expectedRouteSet = new Set(expectedRoutes);
-  const seenExplicitKeys = new Set();
+  const seenPackKeys = new Set();
+  const seenPackRouteKeys = new Set();
+  const seenSessionKeys = new Set();
+  let offRouteIgnored = 0;
+  let duplicateSkipped = 0;
   let extraShown = 0;
   let extraCaught = 0;
   let extraMissed = 0;
 
-  for (const rec of explicitTrials) {
-    if (rec.canary !== 'caught' && rec.canary !== 'missed') continue;
-    const routeKey = expectedRouteSet.size > 0 ? resolveTrialRouteKey(rec, expectedRoutes) : (rec.route || '');
-    if (expectedRouteSet.size > 0 && (!routeKey || !expectedRouteSet.has(routeKey))) continue;
-    const dedupKey = `${routeKey}\0${rec.pack_id}\0${rec.canary_item || ''}`;
-    if (seenExplicitKeys.has(dedupKey)) continue;
-    seenExplicitKeys.add(dedupKey);
-    if (rec.canary_item) {
-      const existing = itemMap.get(rec.canary_item) || {
-        id: rec.canary_item,
+  for (const obs of unifiedObservations) {
+    const routeKey = expectedRouteSet.size > 0 ? resolveTrialRouteKey(obs, expectedRoutes) : (obs.route || '');
+    if (expectedRouteSet.size > 0 && (!routeKey || !expectedRouteSet.has(routeKey))) {
+      offRouteIgnored += 1;
+      continue;
+    }
+
+    if (obs.pack_id) {
+      const fullKey = `${routeKey}\0${obs.pack_id}\0${obs.item_id || ''}`;
+      const packRouteKey = `${routeKey}\0${obs.pack_id}`;
+      if (seenPackKeys.has(fullKey) || (!obs.item_id && seenPackRouteKeys.has(packRouteKey))) {
+        duplicateSkipped += 1;
+        continue;
+      }
+      seenPackKeys.add(fullKey);
+      seenPackRouteKeys.add(packRouteKey);
+    } else if (obs.session_id) {
+      const sessKey = `${routeKey}\0sess:${obs.session_id}\0${obs.item_id || ''}`;
+      if (seenSessionKeys.has(sessKey)) {
+        duplicateSkipped += 1;
+        continue;
+      }
+      seenSessionKeys.add(sessKey);
+    }
+
+    if (obs.item_id) {
+      const existing = itemMap.get(obs.item_id) || {
+        id: obs.item_id,
         shown: 0,
         caught: 0,
         missed: 0,
@@ -594,13 +700,13 @@ function summarizeCanaryForSuite({
         paused_reason: null,
       };
       existing.shown += 1;
-      if (rec.canary === 'caught') existing.caught += 1;
+      if (obs.outcome === 'caught') existing.caught += 1;
       else existing.missed += 1;
       existing.hit_rate = existing.shown > 0 ? Number((existing.caught / existing.shown).toFixed(4)) : null;
-      itemMap.set(rec.canary_item, existing);
+      itemMap.set(obs.item_id, existing);
     } else {
       extraShown += 1;
-      if (rec.canary === 'caught') extraCaught += 1;
+      if (obs.outcome === 'caught') extraCaught += 1;
       else extraMissed += 1;
     }
   }
@@ -652,6 +758,8 @@ function summarizeCanaryForSuite({
     total_caught: totalCaught,
     total_missed: totalMissed,
     hit_rate: hitRate,
+    off_route_ignored: offRouteIgnored,
+    duplicate_skipped: duplicateSkipped,
     items: items.map((it) => ({
       id: it.id,
       shown: it.shown,
@@ -794,8 +902,9 @@ function buildCapabilityBlock({
 
   // 2) 只读读取对照题体检（canary-health.json + 如有 vision-records.jsonl 则内存重放，绝不落盘）
   let canaryHealthReadable = true;
+  let healthData = null;
   try {
-    readCanaryHealth(libDir, { required: false });
+    healthData = readCanaryHealth(libDir, { required: false });
   } catch (error) {
     const wrapped = asReadError(error, 'CANARY_HEALTH_UNREADABLE', `无法读取对照题体检记录（${libDir}）`);
     if (preserveBlockingFailure) {
@@ -911,7 +1020,9 @@ function buildCapabilityBlock({
       libDir,
       suite: 'hands',
       manifestSuite: manifest.suites?.hands || null,
+      healthData,
       replayedSuites,
+      visionCanaryObs: qcScan.canaryObservations?.get('hands') || [],
       explicitTrials: explicitByCategory.hands,
       expectedRoutes,
       canaryHealthReadable,
@@ -970,10 +1081,15 @@ function buildCapabilityBlock({
       const lowValidRoutes = trialSummary.routes.filter(
         (r) => r.trial_packs > 0 && r.valid_rate < CAPABILITY_THRESHOLDS.valid_rate,
       );
-      if (
-        (trialSummary.trial_packs > 0 && trialSummary.valid_rate < CAPABILITY_THRESHOLDS.valid_rate) ||
-        lowValidRoutes.length > 0
-      ) {
+      const overallValidLow =
+        trialSummary.trial_packs > 0 && trialSummary.valid_rate < CAPABILITY_THRESHOLDS.valid_rate;
+      if (overallValidLow || lowValidRoutes.length > 0) {
+        const lowRouteText = lowValidRoutes
+          .map((r) => `${r.route}=${formatPct(r.valid_rate)}（${r.valid_packs}/${r.trial_packs}）`)
+          .join('、');
+        const validSummary = overallValidLow
+          ? `hands 真实路由试答有效率 ${formatPct(trialSummary.valid_rate)}（${trialSummary.valid_packs}/${trialSummary.trial_packs}）低于 90% 达标线${lowRouteText ? `（未达标路由：${lowRouteText}）` : ''}`
+          : `hands 存在路由试答有效率低于 90% 达标线（未达标路由：${lowRouteText}；综合 ${formatPct(trialSummary.valid_rate)}，${trialSummary.valid_packs}/${trialSummary.trial_packs}）`;
         catRisks.push('TRIAL_VALID_RATE_LOW');
         pushRiskAndDisposition({
           code: 'TRIAL_VALID_RATE_LOW',
@@ -981,12 +1097,18 @@ function buildCapabilityBlock({
           suite: 'hands',
           pauseShotTypes: handsPauseShotTypes,
           affectedShots,
-          summary: `hands 真实路由试答有效率 ${formatPct(trialSummary.valid_rate)}（${trialSummary.valid_packs}/${trialSummary.trial_packs}）低于 90% 达标线`,
+          summary: validSummary,
           metrics: {
             valid_rate: trialSummary.valid_rate,
             valid_packs: trialSummary.valid_packs,
             trial_packs: trialSummary.trial_packs,
             threshold: CAPABILITY_THRESHOLDS.valid_rate,
+            low_valid_routes: lowValidRoutes.map((r) => ({
+              route: r.route,
+              valid_packs: r.valid_packs,
+              trial_packs: r.trial_packs,
+              valid_rate: r.valid_rate,
+            })),
             routes: trialSummary.routes,
           },
           recommendedAction: `先停${handsPauseLabels}批量放行，核查无效答卷原因并修正提示或改换路由，其余非受影响镜头照常开拍`,
@@ -1066,7 +1188,9 @@ function buildCapabilityBlock({
       libDir,
       suite: likenessSuite,
       manifestSuite: manifest.suites?.[likenessSuite] || null,
+      healthData,
       replayedSuites,
+      visionCanaryObs: qcScan.canaryObservations?.get(likenessSuite) || [],
       explicitTrials: explicitByCategory.likeness,
       expectedRoutes,
       canaryHealthReadable,
@@ -1184,10 +1308,15 @@ function buildCapabilityBlock({
       const lowValidRoutes = trialSummary.routes.filter(
         (r) => r.trial_packs > 0 && r.valid_rate < CAPABILITY_THRESHOLDS.valid_rate,
       );
-      if (
-        (trialSummary.trial_packs > 0 && trialSummary.valid_rate < CAPABILITY_THRESHOLDS.valid_rate) ||
-        lowValidRoutes.length > 0
-      ) {
+      const overallValidLow =
+        trialSummary.trial_packs > 0 && trialSummary.valid_rate < CAPABILITY_THRESHOLDS.valid_rate;
+      if (overallValidLow || lowValidRoutes.length > 0) {
+        const lowRouteText = lowValidRoutes
+          .map((r) => `${r.route}=${formatPct(r.valid_rate)}（${r.valid_packs}/${r.trial_packs}）`)
+          .join('、');
+        const validSummary = overallValidLow
+          ? `${likenessSuite} 真实路由试答有效率 ${formatPct(trialSummary.valid_rate)}（${trialSummary.valid_packs}/${trialSummary.trial_packs}）低于 90% 达标线${lowRouteText ? `（未达标路由：${lowRouteText}）` : ''}`
+          : `${likenessSuite} 存在路由试答有效率低于 90% 达标线（未达标路由：${lowRouteText}；综合 ${formatPct(trialSummary.valid_rate)}，${trialSummary.valid_packs}/${trialSummary.trial_packs}）`;
         catRisks.push('TRIAL_VALID_RATE_LOW');
         pushRiskAndDisposition({
           code: 'TRIAL_VALID_RATE_LOW',
@@ -1195,12 +1324,18 @@ function buildCapabilityBlock({
           suite: likenessSuite,
           pauseShotTypes: ['face_closeup'],
           affectedShots,
-          summary: `${likenessSuite} 真实路由试答有效率 ${formatPct(trialSummary.valid_rate)}（${trialSummary.valid_packs}/${trialSummary.trial_packs}）低于 90% 达标线`,
+          summary: validSummary,
           metrics: {
             valid_rate: trialSummary.valid_rate,
             valid_packs: trialSummary.valid_packs,
             trial_packs: trialSummary.trial_packs,
             threshold: CAPABILITY_THRESHOLDS.valid_rate,
+            low_valid_routes: lowValidRoutes.map((r) => ({
+              route: r.route,
+              valid_packs: r.valid_packs,
+              trial_packs: r.trial_packs,
+              valid_rate: r.valid_rate,
+            })),
             routes: trialSummary.routes,
           },
           recommendedAction: '先停人物脸部特写镜头（face_closeup）批量放行，核查无效答卷原因并修正提示或改换路由',
