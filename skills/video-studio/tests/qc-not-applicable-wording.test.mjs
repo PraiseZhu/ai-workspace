@@ -183,7 +183,7 @@ test('SC2 拒收半句引用、缺编号、未列时刻、引文外对象、含�
   assert.ok(bothBad.reasons.includes('CANARY_MISSED'));
 });
 
-test('SC3 契约题不适用固定题面写明整句引用、本镜时刻范围与不得虚构角色归属', () => {
+test('SC3 契约题不适用固定题面写明适用条件、本镜时刻范围与不得虚构角色归属', () => {
   const shot = { id: 'S06', source_nodes: ['S01', 'S02'] };
   const contract = {
     items: [
@@ -204,8 +204,8 @@ test('SC3 契约题不适用固定题面写明整句引用、本镜时刻范围�
   const contractRules = scoped.rules.filter((r) => r.includes('applicable: false'));
   assert.equal(contractRules.length, 1);
   const rule = contractRules[0];
-  assert.match(rule, /完整引用本题至少一句原文（含逗号前的限定）/);
-  assert.match(rule, /其他时刻编号（仅限本镜所列的另一时刻/);
+  assert.match(rule, /原文只写其他时刻/);
+  assert.match(rule, /此刻不该出现/);
   assert.match(rule, /不得虚构全片角色归属/);
   assert.ok(rule.includes(REF_FILE));
 
@@ -224,8 +224,8 @@ test('SC3 契约题不适用固定题面写明整句引用、本镜时刻范围�
   });
   const intentRules = intentOnly.rules.filter((r) => r.includes('applicable: false'));
   assert.equal(intentRules.length, 1);
-  assert.match(intentRules[0], /完整引用本题至少一句原文（含逗号前的限定）/);
-  assert.match(intentRules[0], /其他时刻编号（仅限本镜所列的另一时刻/);
+  assert.match(intentRules[0], /原文只写其他时刻/);
+  assert.match(intentRules[0], /此刻不该出现/);
   assert.match(intentRules[0], /不得虚构全片角色归属/);
 });
 
@@ -400,7 +400,7 @@ test('#1089 SC2 「及」连接多个引文对象有效，引文外对象与含�
   }
 });
 
-test('#1089 SC3 契约题不适用固定题面写明全片角色题不强归另一时刻并保留原有三点', () => {
+test('#1089 SC3 契约题不适用固定题面写明全片角色题不强归另一时刻并保留适用条件', () => {
   const shot = { id: 'S06', source_nodes: ['S01', 'S02'] };
   const scoped = buildQuestions({
     packId: 'P-CONTRACT-1089',
@@ -429,8 +429,8 @@ test('#1089 SC3 契约题不适用固定题面写明全片角色题不强归另�
     assert.equal(rules.length, 1);
     const rule = rules[0];
     assert.match(rule, /全片角色设计题涉及本镜 target_characters 以外的人物时，不得把它强归到另一时刻，按题里的在场条件正常判断/);
-    assert.match(rule, /完整引用本题至少一句原文（含逗号前的限定）/);
-    assert.match(rule, /其他时刻编号（仅限本镜所列的另一时刻/);
+    assert.match(rule, /原文只写其他时刻/);
+    assert.match(rule, /此刻不该出现/);
     assert.match(rule, /不得虚构全片角色归属/);
   }
 });

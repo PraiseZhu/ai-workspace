@@ -35,7 +35,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { deflateSync, inflateSync } from 'node:zlib';
 import { ASSEMBLE_CHECK_FILE } from './assemble.mjs';
 import { buildLineageIndex, readOrders, traceLineage } from './audit.mjs';
@@ -827,6 +827,68 @@ function isContractQuestionScopable(q, itemText = '') {
   return true;
 }
 
+// 出包只列有名称依据的对象，不按任意相邻汉字猜词。长名称优先，避免把
+// “发光部件”拆成动作和材料。名单只用于生成选项，旧卷的判据保持不变。
+function objectVocabulary(shot, characters) {
+  const names = [...characters, ...(Array.isArray(shot?.props) ? shot.props : [])]
+    .map(item => typeof item === 'string' ? item : item?.name)
+    .filter(name => typeof name === 'string' && name.trim()).map(name => name.trim());
+  const nouns = [
+    ...visualSubjects.flat(), ...nominalHeadWord.split('|'),
+    '评审', '主持人', '观众', '客人', '头身比', '设定图', '发型', '头发', '发丝', '发束', '双手', '人手', '手部', '手指', '眼睛', '耳朵',
+    '服饰', '衣袖', '衣领', '衣摆', '外套', '正装', '长袍', '长衫', '和服', '玉佩', '红穗',
+    '旅客', '雨伞', '长剑', '箱子', '椅子', '门窗', '门框', '沙发', '字幕', '水印', '手链',
+    '纸船', '竹篮', '纸页', '杯子', '花瓶', '座椅', '窗户', '天井', '圆窗', '长桌', '电缆',
+  ];
+  const heads = [...new Set(nouns)].sort((a, b) => b.length - a.length).map(escapeRegExp);
+  const patterns = [
+    ...names.sort((a, b) => b.length - a.length).map(escapeRegExp),
+    '(?:发光|金属|木质|玻璃|陶瓷|塑料)部件',
+    '[一二三四五六七八九十两]+席',
+    '(?:青铜|黄铜|陶瓷|木质|[红橙黄绿青蓝紫白黑灰]色?)(?:后墙|灯带|灯影|箱子|椅子|桌子|杯子|门窗|门框|木箱|灯笼|茶杯|木门|木桌|木椅|杯垫|厅堂|杯(?=$|[，、与和或是的])|厅(?=$|[，、与和或的]|沿用|不得))',
+    '(?:铜铃|水晶|宝石)手链',
+    "[A-Z][a-z]+(?:[ '-][A-Z][a-z]+)+",
+    ...heads,
+  ];
+  return new RegExp(patterns.join('|'), 'gu');
+}
+
+function objectCandidates(sentence, vocabulary) {
+  const terms = new Set();
+  for (const match of sentence.matchAll(vocabulary)) {
+    const term = match[0];
+    if (isQuotedObject(term, sentence)) terms.add(term);
+  }
+  return [...terms];
+}
+
+function questionChoices(prefix, original, nodes, current, files, vocabulary, signed) {
+  const texts = original.split(/[。！？；\n]+/u).map(s => s.trim()).filter(Boolean);
+  const sentences = [...new Set(texts)].map((text, i) => ({ id: `${prefix}S${i + 1}`, text }));
+  const moments = [...new Set(nodes)].filter(node => node !== current)
+    .map((node, i) => ({ id: `${prefix}M${i + 1}`, node }));
+  const references = files.map((file, i) => ({ id: `${prefix}R${i + 1}`, file }));
+  const objects = [];
+  for (const sentence of sentences) {
+    const names = objectCandidates(sentence.text, vocabulary);
+    if (!signed) {
+      names.forEach((text, i) => objects.push({ id: `${sentence.id}O${i + 1}`, sentence_id: sentence.id, text }));
+      continue;
+    }
+    // 只在已绑定本刻签图的契约题上生成依据。无名称时显式选画面，不用猜词补足清单。
+    for (const [index, moment] of moments.entries()) {
+      const binding = { sentence_id: sentence.id, moment_id: moment.id, reference_id: references[0].id };
+      const id = `${sentence.id}M${index + 1}`;
+      if (!names.length) {
+        objects.push({ ...binding, id: `${id}F`, kind: 'signed_frame', text: '本刻已签参考图画面' });
+      } else {
+        names.forEach((text, i) => objects.push({ ...binding, id: `${id}O${i + 1}`, text }));
+      }
+    }
+  }
+  return { sentences, moments, objects, references };
+}
+
 export function buildQuestions({
   packId,
   kind,
@@ -964,11 +1026,20 @@ export function buildQuestions({
     rules.push(`本刻已签分镜参考图（${momentRef}）只用来判这一刻该出现什么，不是待验图，不用抄编号、不用作答。`);
   }
   if (moment && scopedIds.length) {
-    const refBasis = scopeContract
-      ? `且对照本刻已签分镜参考图（${momentRef}）此刻不该出现时，填 applicable: false、pass: true、items: []，未填 basis 时 note 须完整引用本题至少一句原文（含逗号前的限定），并在引文外写明所属的其他时刻编号（仅限本镜所列的另一时刻，不得虚构全片角色归属）和本刻分镜里没有它的依据`
-      : `且此刻不该出现时，填 applicable: false、pass: true、items: []，未填 basis 时 note 须完整引用本题至少一句原文（含逗号前的限定），并在引文外写明所属的其他时刻编号（仅限本镜所列的另一时刻，不得虚构全片角色归属）`;
-    rules.push(`仅 ${scopedIds.join('、')} 按${moment}判。原文只写其他时刻${refBasis}。这表示不适用，不计通过。全片角色设计题涉及本镜 target_characters 以外的人物时，不得把它强归到另一时刻，按题里的在场条件正常判断。其他情况省略 applicable，照常判断。`);
-    rules.push('可在答案中加 basis 对象。填了就只按字段核对依据，note 仍须非空。quote 只取本题其中一个完整句子，不能把多句一起填，保留逗号前的限定，moment 填本镜所列的另一时刻编号。意图题只填这两项。契约题另填 ref（本刻已签参考图文件名），absent（本刻未出现的对象数组，只列这一句里的对象，每项为这一句里的连续名词短语，拉丁人名写全，不能填单独动作词或谓语）和 shows（本刻画面的明确正面描述）至少填一项。只用上述字段，每项都要符合要求。示例假设另一个时刻为 T02，原句为「灯亮时，纸船靠岸」。正例一，意图题填 {"quote":"灯亮时，纸船靠岸","moment":"T02"}。正例二，契约题在此基础上加本刻 ref 和 "absent":["纸船"]，也可改用 "shows":"空旷河滩"。多句原文选一句正例：原文为「灯亮时，纸船靠岸。岸边摆着竹篮。」时，只取其中一句填 "quote":"灯亮时，纸船靠岸"，"absent":["纸船"]（只列这一句里的对象，不列另一句的「竹篮」）。反例一，quote 只写「纸船靠岸」。反例二，absent 写 ["木船"]。反例三，shows 写「可能是河滩」。反例四，把两句一起填进 quote（如「灯亮时，纸船靠岸。岸边摆着竹篮。」）。');
+    const refBasis = scopeContract ? `且已对照本刻已签分镜参考图（${momentRef}）` : '';
+    rules.push(`仅 ${scopedIds.join('、')} 按${moment}判。原文只写其他时刻${refBasis}且此刻不该出现时，填 applicable: false、pass: true、items: []。这表示不适用，不计通过。全片角色设计题涉及本镜 target_characters 以外的人物时，不得把它强归到另一时刻，按题里的在场条件正常判断，不得虚构全片角色归属。其他情况省略 applicable，照常判断。`);
+    rules.push('保留 choice_version: 1。不适用时填 basis 对象，只从本题 choices 选编号：sentence_id 选一个句子，moment_id 选其他时刻编号（仅限本镜所列的另一时刻）。意图题只填这两项。契约题另填 reference_id 选本刻参考图，object_ids 数组至少选一个属于该句的缺席对象。只选与所选句子、另一时刻和本刻参考图编号相符的选项。没有对象名称的句子须明确选择“本刻已签参考图画面”编号。note 不用引用原文。');
+  }
+  const vocabulary = objectVocabulary(shot, targetCharacters);
+  const originals = new Map([...contractItems, ...intentContractItems].filter(Boolean).map(item => [item.id, item]));
+  for (const q of questions) {
+    const item = originals.get(q.source);
+    const original = item?.[SHOT_INTENT_ITEM] ? item.text
+      : [item?.text, item?.question].filter(Boolean).join('\n') || q.question;
+    const signed = contractScopedIds.includes(q.id);
+    const files = signed ? [momentRef]
+      : q.source === 'endpoints' ? endpointFiles : programQuestions.filter(p => p.source === q.source && p.reference).map(p => p.reference);
+    q.choices = questionChoices(`${packId}:${q.id}:`, original, Array.isArray(nodes) ? nodes : [], scoped ? nodes[index] : null, files, vocabulary, signed);
   }
   return {
     schema: VISION_SCHEMA,
@@ -982,6 +1053,7 @@ export function buildQuestions({
     items: items.map((it) => ({ id: it.id, files: it.files, ...(it.page ? { page: it.page } : {}) })),
     questions,
     answer_format: {
+      choice_version: 1,
       schema: VISION_SCHEMA,
       pack_id: packId,
       items: [
@@ -1262,7 +1334,10 @@ function isSignedProgramReference(ref, side, program) {
 function packBinding(dir, shot, kind, endpoint, inputs, program) {
   const dual = hasLastReference(shot);
   if (kind === 'keyframe') {
-    const side = resolveFrameEndpoint({ orders:readOrders(dir), shotId:shot.id, endpoint, inputs, dual });
+    const side = resolveFrameEndpoint({
+      orders:readOrders(dir), shotId:shot.id, endpoint, inputs, dual,
+      reuseCheck: { dir, shot, program },
+    });
     const stats = program?.checks?.ref_stats;
     if ((dual && program && !program.endpoint) || [program, stats].some(r => r && 'endpoint' in r && r.endpoint !== side)) {
       throw new VsError(EXIT_CODES.RULE_REJECTED, 'ENDPOINT_MISMATCH', '程序检查与盲包端点不一致');
@@ -1751,6 +1826,7 @@ export function buildQcPack({
       question_ids: questions.questions.map((q) => q.id),
       ...(scoped.length && { intent_scope: {
         ids: scoped.map(q => q.id),
+        choices: Object.fromEntries(scoped.map(q => [q.id, q.choices])),
         nodes: shot.source_nodes,
         text: Object.fromEntries(scoped.map(q => [q.id, scopedTextOf(q.source)])),
         ...(contractScopedIds.length ? { contract_ids: contractScopedIds } : {}),
@@ -2201,6 +2277,32 @@ function hasIntentEvidence(note, original, nodes, endpoint, isContract) {
   return hasMomentBasis(basis, endpoint, matchedSentences.join('\n'));
 }
 
+// 只信出包时保存在 key 的选项。答卷不得自行提供选项或用旧引文补缺。
+function choiceError(basis, choices, key, contract) {
+  if (!choices || !basis || typeof basis !== 'object' || Array.isArray(basis)) return '缺编号';
+  const fields = ['sentence_id', 'moment_id'];
+  if (contract) fields.push('reference_id', 'object_ids');
+  if (Object.keys(basis).some(field => !fields.includes(field))) return '依据含非编号字段';
+  const { sentence_id, moment_id, reference_id, object_ids } = basis;
+  if (contract && (!Array.isArray(object_ids) || !object_ids.length)) return '缺编号';
+  const ids = contract ? [sentence_id, moment_id, reference_id, ...object_ids] : [sentence_id, moment_id];
+  if (ids.some(id => typeof id !== 'string' || !id.trim())) return '缺编号';
+  if (ids.some(id => id.includes(':') && !id.startsWith(`${key.pack_id}:`))) return '其他镜头或包的编号';
+  if (!choices.sentences.some(s => s.id === sentence_id)) return '错句子';
+  if (!choices.moments.some(m => m.id === moment_id)) return '错时刻';
+  if (!contract) return null;
+  if (!choices.references.some(r => r.id === reference_id && r.file === key.reference.pack_file)) return '错参考图';
+  const options = choices.objects.filter(o => o.sentence_id === sentence_id);
+  const hasNames = options.some(o => o.kind !== 'signed_frame');
+  for (const id of object_ids) {
+    const option = options.find(o => o.id === id);
+    if (!option || (option.kind === 'signed_frame' && hasNames)) return '错对象';
+    if (option.moment_id !== moment_id) return '错时刻';
+    if (option.reference_id !== reference_id) return '错参考图';
+  }
+  return null;
+}
+
 function schemaErrors(report, key) {
   const errors = [];
   if (!report || typeof report !== 'object' || Array.isArray(report)) return ['报告顶层必须是 JSON 对象'];
@@ -2238,6 +2340,7 @@ function schemaErrors(report, key) {
   }
   for (const id of want) if (!seen.has(id)) errors.push(`缺少条目：${id}`);
   const qids = key.question_ids || [];
+  if (Object.hasOwn(report, 'choice_version') && report.choice_version !== 1) errors.push('不支持的 choice_version');
   const scope = key.intent_scope;
   const hasSignedBoundRef = Boolean(
     key.program_bound === true &&
@@ -2252,7 +2355,12 @@ function schemaErrors(report, key) {
     key.reference.pack_sha256,
   );
   for (const a of Array.isArray(report.answers) ? report.answers : []) {
-    if (!a || !Object.hasOwn(a, 'applicable')) continue;
+    if (!a) continue;
+    const numbered = report.choice_version === 1 || Object.keys(a.basis ?? {}).some(k => /_ids?$/.test(k));
+    if (!Object.hasOwn(a, 'applicable')) {
+      if (numbered && Object.hasOwn(a, 'basis')) errors.push(`题目 ${a.id} 仅不适用时可填编号依据`);
+      continue;
+    }
     const source = key.question_sources?.[a.id];
     const isContractScoped = Array.isArray(scope?.contract_ids) && scope.contract_ids.includes(a.id);
     const forbiddenSource = source && (NON_SCOPABLE_QUESTION_SOURCES.has(source) || String(source).startsWith('program.'));
@@ -2274,6 +2382,15 @@ function schemaErrors(report, key) {
       a.applicable !== false
     ) {
       errors.push(`题目 ${a.id} 不允许这样填写 applicable`);
+      continue;
+    }
+    if (numbered) {
+      const error = choiceError(a.basis, scope.choices?.[a.id], key, isContractScoped);
+      if (error) errors.push(`题目 ${a.id}：${error}`);
+      if (a.pass !== true || !Array.isArray(a.items) || a.items.length ||
+          report.answers.filter(item => item?.id === a.id).length !== 1) {
+        errors.push(`题目 ${a.id} 不适用时须唯一作答，pass 为 true、items 为空数组`);
+      }
       continue;
     }
     const structured = Object.hasOwn(a, 'basis');
@@ -4302,4 +4419,615 @@ export function crossReview(sub, dir, planPath, input) {
   return { key,original,states,performances,seams,samples,first:failed[0],pending:input.pending,
     ok:!input.pending.length && checks.every(x => x.status === 'pass'),
     replay:{ start:first.start,end:first.end,speed:first.speed,words:first.words,locked:input.locked } };
+}
+
+// ---------------------------------------------------------------------------
+// 特写人物（likeness）观察项：仅主控登记，账本只追加，原 report.json 不改
+// ---------------------------------------------------------------------------
+
+export const OBSERVATION_SCHEMA = 1;
+export const OBSERVATIONS_REL_PATH = 'qc/observations.jsonl';
+const LIKENESS_ITEM_RE = /^likeness(?:-[A-Za-z0-9._-]+)?$/;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+
+export function isLikenessCheckItem(item) {
+  return typeof item === 'string' && LIKENESS_ITEM_RE.test(item.trim());
+}
+
+function splitSessionAddr(raw) {
+  if (typeof raw !== 'string') return { device: null, session: null };
+  const s = raw.trim();
+  if (!s) return { device: null, session: null };
+  const idx = s.indexOf('::');
+  if (idx === -1) return { device: null, session: s };
+  const device = s.slice(0, idx).trim();
+  const session = s.slice(idx + 2).trim();
+  if (!device || !session) return { device: null, session: null };
+  return { device, session };
+}
+
+function verifyDirectorSession(filmDir, film, sessionRaw) {
+  const directorRaw = typeof film?.director_session === 'string' ? film.director_session.trim() : '';
+  if (!directorRaw) {
+    return { ok: false, code: 'DIRECTOR_SESSION_MISSING', message: 'film.json 未登记主控会话（director_session），禁止登记观察项' };
+  }
+  const reqRaw = typeof sessionRaw === 'string' ? sessionRaw.trim() : '';
+  const req = splitSessionAddr(reqRaw);
+  const dirAddr = splitSessionAddr(directorRaw);
+  if (!req.session || !dirAddr.session) {
+    return { ok: false, code: 'OBSERVATION_DIRECTOR_ONLY', message: '观察项登记人会话地址无效，只认片子登记的主控会话' };
+  }
+  if (req.session !== dirAddr.session) {
+    return {
+      ok: false,
+      code: 'OBSERVATION_DIRECTOR_ONLY',
+      message: `观察项只认片子登记的主控会话（${directorRaw}），拒绝 ${reqRaw}`,
+    };
+  }
+  if (dirAddr.device && req.device && req.device !== dirAddr.device) {
+    return {
+      ok: false,
+      code: 'OBSERVATION_DIRECTOR_ONLY',
+      message: `观察项登记人设备前缀与主控会话不符（预期 ${directorRaw}，实际 ${reqRaw}）`,
+    };
+  }
+  const workers = readWorkers(filmDir).filter((w) => w && w.type === 'worker');
+  const matchingWorkers = workers.filter((w) => {
+    const sid = typeof w.session_id === 'string' ? w.session_id.trim() : '';
+    const wid = typeof w.worker_id === 'string' ? w.worker_id.trim() : '';
+    const sAddr = splitSessionAddr(sid);
+    const wAddr = splitSessionAddr(wid);
+    return (sAddr.session && sAddr.session === req.session) || (wAddr.session && wAddr.session === req.session);
+  });
+  const latestWorker = matchingWorkers.at(-1);
+  if (latestWorker) {
+    const role = typeof latestWorker.role === 'string' ? latestWorker.role.trim().toLowerCase() : '';
+    if (role && role !== 'lead' && role !== 'director') {
+      return {
+        ok: false,
+        code: 'OBSERVATION_DIRECTOR_ONLY',
+        message: `会话 ${reqRaw} 在 workers.jsonl 中的角色是 ${role}，不是主控会话，禁止登记观察项`,
+      };
+    }
+  }
+  if (!dirAddr.device && req.device) {
+    const activeLeadWithDevice = matchingWorkers.findLast((w) => {
+      const role = typeof w.role === 'string' ? w.role.trim().toLowerCase() : '';
+      const status = typeof w.status === 'string' ? w.status.trim().toLowerCase() : 'active';
+      if (role !== 'lead' && role !== 'director') return false;
+      if (status && status !== 'active') return false;
+      const dev = splitSessionAddr(w.session_id || '').device || (typeof w.device === 'string' ? w.device.trim() : '');
+      return dev === req.device;
+    });
+    if (!activeLeadWithDevice) {
+      return {
+        ok: false,
+        code: 'OBSERVATION_DIRECTOR_ONLY',
+        message: `主控会话未在 workers.jsonl 登记设备前缀 ${req.device}，拒绝 ${reqRaw}`,
+      };
+    }
+  }
+  return { ok: true, canonicalSession: directorRaw };
+}
+
+function assertNoSymlinkAncestors(rootAbs, targetAbs, label) {
+  const rootReal = realpathSync(rootAbs);
+  let cur = dirname(targetAbs);
+  while (cur && cur !== rootAbs && cur.startsWith(rootAbs + sep)) {
+    if (existsSync(cur)) {
+      const st = lstatSync(cur);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'SYMLINK_FORBIDDEN', `${label}父目录不能是符号链接或非目录：${cur}`);
+      }
+      const curReal = realpathSync(cur);
+      const rel = relative(rootReal, curReal);
+      if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+        throw new VsError(EXIT_CODES.CHECK_FAILED, 'PATH_OUTSIDE_FILM', `${label}父目录越出片子目录：${cur}`);
+      }
+    }
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+}
+
+function resolvePlainFilmFile(filmDir, filePath, label) {
+  const dir = resolve(filmDir);
+  if (typeof filePath !== 'string' || !filePath.trim()) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_PATH', `${label}路径不能为空`);
+  }
+  const raw = filePath.trim();
+  const abs = isAbsolute(raw) ? resolve(raw) : resolve(dir, raw);
+  assertNoSymlinkAncestors(dir, abs, label);
+  if (!existsSync(abs)) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'FILE_NOT_FOUND', `找不到${label}：${raw}`);
+  }
+  const st = lstatSync(abs);
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'SYMLINK_FORBIDDEN', `${label}必须是片子目录内的普通文件：${raw}`);
+  }
+  const rootReal = realpathSync(dir);
+  const fileReal = realpathSync(abs);
+  const rel = relative(rootReal, fileReal);
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'PATH_OUTSIDE_FILM', `${label}越出片子目录：${raw}`);
+  }
+  return { abs: fileReal, rel: toPosixRel(rootReal, fileReal) };
+}
+
+function observationsLedgerPath(filmDir) {
+  return join(resolve(filmDir), 'qc', 'observations.jsonl');
+}
+
+function assertSafeObservationsLedger(filmDir, filePath) {
+  const dir = resolve(filmDir);
+  assertNoSymlinkAncestors(dir, filePath, 'observations.jsonl');
+  if (!existsSync(filePath)) return;
+  const st = lstatSync(filePath);
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'SYMLINK_FORBIDDEN', 'qc/observations.jsonl 必须是片子目录内的普通文件');
+  }
+  const rootReal = realpathSync(dir);
+  const rel = relative(rootReal, realpathSync(filePath));
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'PATH_OUTSIDE_FILM', 'qc/observations.jsonl 越出片子目录');
+  }
+}
+
+export function readLikenessObservations(filmDir) {
+  const dir = resolve(filmDir);
+  const filePath = observationsLedgerPath(dir);
+  if (!existsSync(filePath)) return [];
+  assertSafeObservationsLedger(dir, filePath);
+  return readFileSync(filePath, 'utf8')
+    .split('\n')
+    .filter((line) => line.trim())
+    .map((line, idx) => {
+      try {
+        return JSON.parse(line);
+      } catch (err) {
+        throw new VsError(EXIT_CODES.ERROR, 'CORRUPT_OBSERVATIONS', `qc/observations.jsonl 第 ${idx + 1} 行不是合法 JSON：${err.message}`);
+      }
+    });
+}
+
+function normalizeObservedCrops(filmDir, rawCrops) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of rawCrops) {
+    const resolved = resolvePlainFilmFile(filmDir, raw, '观察项放大裁图');
+    if (seen.has(resolved.rel)) continue;
+    seen.add(resolved.rel);
+    out.push({ path: resolved.rel, sha256: sha256File(resolved.abs).toLowerCase() });
+  }
+  return out;
+}
+
+function verifyStoredCropsOnDisk(filmDir, storedCrops) {
+  if (!Array.isArray(storedCrops) || storedCrops.length === 0) {
+    return { ok: false, reason: '观察项缺少放大裁图' };
+  }
+  for (const crop of storedCrops) {
+    if (!crop || typeof crop.path !== 'string' || !SHA256_HEX_RE.test(String(crop.sha256 || ''))) {
+      return { ok: false, reason: '观察项放大裁图字段格式无效' };
+    }
+    let resolved;
+    try {
+      resolved = resolvePlainFilmFile(filmDir, crop.path, '观察项放大裁图');
+    } catch (err) {
+      return { ok: false, reason: err instanceof Error ? err.message : '观察项放大裁图不可读' };
+    }
+    const actualSha = sha256File(resolved.abs).toLowerCase();
+    if (actualSha !== String(crop.sha256).toLowerCase()) {
+      return { ok: false, reason: `观察项放大裁图指纹已变化：${crop.path}` };
+    }
+  }
+  return { ok: true };
+}
+
+export function recordLikenessObservation({
+  filmDir,
+  shotId,
+  attempt,
+  session,
+  env = process.env,
+  reason,
+  crops = [],
+  item,
+} = {}) {
+  const dir = resolve(filmDir);
+  const cleanShot = typeof shotId === 'string' ? shotId.trim() : '';
+  if (!cleanShot) {
+    throw new VsError(EXIT_CODES.ERROR, 'MISSING_FLAG_VALUE', 'qc observe 需要有效的 --shot');
+  }
+  const att = Number(attempt);
+  if (!Number.isInteger(att) || att <= 0) {
+    throw new VsError(EXIT_CODES.ERROR, 'INVALID_ATTEMPT', `qc observe 需要正整数 --attempt，收到：${attempt}`);
+  }
+  const cleanReason = typeof reason === 'string' ? reason.trim() : '';
+  if (!cleanReason) {
+    throw new VsError(EXIT_CODES.ERROR, 'MISSING_REASON', 'qc observe 需要非空 --reason（观察项依据）');
+  }
+
+  const film = readFilm(dir);
+  const shot = findShot(readShots(dir), cleanShot);
+  if (!shot) {
+    throw new VsError(EXIT_CODES.ERROR, 'SHOT_NOT_FOUND', `shots.json 中找不到镜头 ${cleanShot}`);
+  }
+
+  const caller = env.CINDY_SESSION_ID || env.XDT_SESSION_ID || env.VIDEO_STUDIO_SESSION_ID;
+  const actorCheck = verifyDirectorSession(dir, film, caller);
+  if (!actorCheck.ok) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, actorCheck.code, actorCheck.message);
+  }
+  const declared = verifyDirectorSession(dir, film, session);
+  if (!declared.ok) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, declared.code, declared.message);
+  }
+
+  const requestedItem = typeof item === 'string' && item.trim() ? item.trim() : null;
+  if (requestedItem && !isLikenessCheckItem(requestedItem)) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'OBSERVATION_ITEM_FORBIDDEN',
+      `观察项只限 likeness 检查项，禁止对 ${requestedItem} 登记观察项（hands 与其他待你看项不得放行）`,
+    );
+  }
+
+  const reportRel = `qc/${cleanShot}/v${att}/report.json`;
+  const reportFile = resolvePlainFilmFile(dir, reportRel, '验片报告 report.json');
+  const reportSha = sha256File(reportFile.abs).toLowerCase();
+  const report = readJsonFile(reportFile.abs, '验片报告 report.json');
+
+  if (report.shot !== cleanShot || Number(report.attempt) !== att) {
+    throw new VsError(EXIT_CODES.CHECK_FAILED, 'REPORT_MISMATCH', `验片报告与目标镜头/尝试号不符：${reportRel}`);
+  }
+  if (report.result !== 'needs_human' || (Array.isArray(report.defects) && report.defects.length > 0)) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'OBSERVATION_NOT_ELIGIBLE',
+      `只有无缺陷且结论为 needs_human 的验片报告才能登记 likeness 观察项（当前 result=${report.result ?? '未知'}）`,
+    );
+  }
+
+  const needsHumanList = Array.isArray(report.needs_human) ? report.needs_human.filter((x) => typeof x === 'string' && x.trim()) : [];
+  const likenessItems = [...new Set(needsHumanList.filter(isLikenessCheckItem))];
+  let targetItem = requestedItem;
+  if (targetItem) {
+    if (!likenessItems.includes(targetItem)) {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'OBSERVATION_ITEM_NOT_PENDING',
+        `验片报告待你看项不含 ${targetItem}（当前 needs_human：${needsHumanList.join('、') || '无'}）`,
+      );
+    }
+  } else if (likenessItems.length === 1) {
+    targetItem = likenessItems[0];
+  } else if (likenessItems.length === 0) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'OBSERVATION_ITEM_NOT_PENDING',
+      `验片报告没有可登记的 likeness 待你看项（当前 needs_human：${needsHumanList.join('、') || '无'}）`,
+    );
+  } else {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'OBSERVATION_ITEM_AMBIGUOUS',
+      `验片报告含多个 likeness 待你看项（${likenessItems.join('、')}），请用 --item 指定`,
+    );
+  }
+
+  if (report.trust?.[targetItem] === 'trusted') {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'OBSERVATION_NOT_ELIGIBLE',
+      `检查项 ${targetItem} 考卷状态已为 trusted，无需登记观察项`,
+    );
+  }
+
+  const explicitCrops = Array.isArray(crops) ? crops.filter((c) => typeof c === 'string' && c.trim()) : [];
+  let candidateCrops = explicitCrops;
+  if (candidateCrops.length === 0) {
+    const detail = Array.isArray(report.needs_human_detail)
+      ? report.needs_human_detail.find((d) => d && d.item === targetItem)
+      : null;
+    candidateCrops = Array.isArray(detail?.crops) ? detail.crops.filter((c) => typeof c === 'string' && c.trim()) : [];
+  }
+  if (candidateCrops.length === 0) {
+    throw new VsError(
+      EXIT_CODES.RULE_REJECTED,
+      'OBSERVATION_CROPS_REQUIRED',
+      `登记 ${targetItem} 观察项必须附至少一张片内放大裁图（--crop 或报告自带 crops）`,
+    );
+  }
+  const normalizedCrops = normalizeObservedCrops(dir, candidateCrops);
+
+  const blockingNeedsHuman = needsHumanList.filter((x) => !isLikenessCheckItem(x));
+  const orderGateEligible = blockingNeedsHuman.length === 0 && report.final_review_required !== true;
+
+  const existing = readLikenessObservations(dir);
+  const latestSame = existing.findLast(
+    (row) =>
+      row &&
+      row.type === 'likeness_observation' &&
+      row.shot === cleanShot &&
+      Number(row.attempt) === att &&
+      row.item === targetItem,
+  );
+  if (
+    latestSame &&
+    latestSame.pack_id === (report.pack_id ?? null) &&
+    latestSame.report_sha256 === reportSha &&
+    latestSame.recorded_by === actorCheck.canonicalSession &&
+    latestSame.reason === cleanReason &&
+    JSON.stringify(latestSame.crops) === JSON.stringify(normalizedCrops)
+  ) {
+    return {
+      ok: true,
+      already_recorded: true,
+      ledger_path: OBSERVATIONS_REL_PATH,
+      observation: latestSame,
+      order_gate_eligible: orderGateEligible,
+      blocking_needs_human: blockingNeedsHuman,
+    };
+  }
+
+  const inputs = Array.isArray(report.inputs)
+    ? report.inputs
+        .filter((i) => i && typeof i.sha256 === 'string' && i.sha256.trim())
+        .map((i) => ({ file: typeof i.file === 'string' ? i.file : null, sha256: i.sha256.trim().toLowerCase() }))
+    : [];
+  const recordedAt = new Date().toISOString();
+  const payloadBase = {
+    schema: OBSERVATION_SCHEMA,
+    type: 'likeness_observation',
+    shot: cleanShot,
+    attempt: att,
+    kind: report.kind || 'keyframe',
+    ...(report.endpoint ? { endpoint: report.endpoint } : {}),
+    pack_id: report.pack_id ?? null,
+    item: targetItem,
+    report_path: reportFile.rel,
+    report_sha256: reportSha,
+    contract_sha256: report.contract_sha256 ?? null,
+    inputs,
+    crops: normalizedCrops,
+    reason: cleanReason,
+    recorded_by: actorCheck.canonicalSession,
+    recorded_at: recordedAt,
+  };
+  const observationId = `obs-${cleanShot}-v${att}-${sha256Json(payloadBase).slice(0, 10)}`;
+  const entry = { observation_id: observationId, ...payloadBase };
+
+  const ledgerPath = observationsLedgerPath(dir);
+  mkdirSync(dirname(ledgerPath), { recursive: true });
+  assertSafeObservationsLedger(dir, ledgerPath);
+  appendFileSync(ledgerPath, `${JSON.stringify(entry)}\n`, 'utf8');
+
+  return {
+    ok: true,
+    already_recorded: false,
+    ledger_path: OBSERVATIONS_REL_PATH,
+    observation: entry,
+    order_gate_eligible: orderGateEligible,
+    blocking_needs_human: blockingNeedsHuman,
+  };
+}
+
+export function resolveLikenessObservationPass(filmDir, { film, reportPath, report, inputSha } = {}) {
+  const dir = resolve(filmDir);
+  if (!report || typeof report !== 'object') {
+    return { ok: false, reason: '缺少验片报告' };
+  }
+  if (report.result !== 'needs_human') {
+    return { ok: false, reason: `验片结论为 ${report.result ?? '未知'}，不适用 likeness 观察项放行` };
+  }
+  if (report.final_review_required === true) {
+    return { ok: false, reason: '候选版单路验片须先完成定稿复核，不能用观察项绕过' };
+  }
+  if (Array.isArray(report.defects) && report.defects.length > 0) {
+    return { ok: false, reason: '验片报告存在缺陷，不能用观察项放行' };
+  }
+  const needsHuman = Array.isArray(report.needs_human) ? report.needs_human : [];
+  if (needsHuman.length === 0) {
+    return { ok: false, reason: '验片报告缺少 needs_human 清单' };
+  }
+  const nonLikeness = needsHuman.filter((item) => !isLikenessCheckItem(item));
+  if (nonLikeness.length > 0) {
+    return { ok: false, reason: `存在不可用观察项放行的待你看项：${nonLikeness.join('、')}` };
+  }
+  if (Array.isArray(report.needs_human_detail)) {
+    const detailNonLikeness = report.needs_human_detail
+      .map((d) => d?.item)
+      .filter((item) => !isLikenessCheckItem(item));
+    if (detailNonLikeness.length > 0) {
+      return { ok: false, reason: `needs_human_detail 含非 likeness 待你看项：${detailNonLikeness.join('、')}` };
+    }
+  }
+
+  for (const item of needsHuman) {
+    if (report.trust?.[item] === 'trusted') {
+      return { ok: false, reason: `${item} 考卷已为 trusted，不走观察项放行` };
+    }
+  }
+
+  if (!reportPath) {
+    return { ok: false, reason: '缺少验片报告路径' };
+  }
+  let resolvedReport;
+  try {
+    resolvedReport = resolvePlainFilmFile(dir, reportPath, '验片报告 report.json');
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : '验片报告不可读' };
+  }
+  const actualReportSha = sha256File(resolvedReport.abs).toLowerCase();
+  const filmDoc = film || readFilm(dir);
+  const rows = readLikenessObservations(dir);
+  const uniqueItems = [...new Set(needsHuman)];
+  const matched = [];
+  const cleanInputSha = typeof inputSha === 'string' && inputSha.trim() ? inputSha.trim().toLowerCase() : null;
+
+  for (const item of uniqueItems) {
+    const latest = rows.findLast(
+      (row) =>
+        row &&
+        row.type === 'likeness_observation' &&
+        row.shot === report.shot &&
+        Number(row.attempt) === Number(report.attempt) &&
+        row.item === item,
+    );
+    if (!latest) {
+      return { ok: false, reason: `镜头 ${report.shot} v${report.attempt} 的 ${item} 尚未由主控登记观察项` };
+    }
+    const actor = verifyDirectorSession(dir, filmDoc, latest.recorded_by);
+    if (!actor.ok) {
+      return { ok: false, reason: `观察项登记人校验未通过：${actor.message}` };
+    }
+    if (report.pack_id && latest.pack_id !== report.pack_id) {
+      return { ok: false, reason: `观察项绑定包号（${latest.pack_id}）与最新报告（${report.pack_id}）不一致` };
+    }
+    if (String(latest.report_sha256 || '').toLowerCase() !== actualReportSha) {
+      return { ok: false, reason: '验片报告内容已变化，须主控重新核对并登记观察项' };
+    }
+    if (typeof latest.reason !== 'string' || !latest.reason.trim()) {
+      return { ok: false, reason: '观察项缺少主控依据' };
+    }
+    if (cleanInputSha) {
+      const hasInput = Array.isArray(latest.inputs) && latest.inputs.some((i) => String(i?.sha256 || '').toLowerCase() === cleanInputSha);
+      if (!hasInput) {
+        return { ok: false, reason: '观察项未覆盖当前输入图指纹' };
+      }
+    }
+    const cropCheck = verifyStoredCropsOnDisk(dir, latest.crops);
+    if (!cropCheck.ok) {
+      return { ok: false, reason: cropCheck.reason };
+    }
+    matched.push(latest);
+  }
+
+  return { ok: true, observations: matched, observation: matched[0] };
+}
+
+function isPendingLikenessOnly(report) {
+  return report.result === 'needs_human' && !report.final_review_required &&
+    !report.defects?.length && Array.isArray(report.needs_human) &&
+    report.needs_human.length > 0 && report.needs_human.every(isLikenessCheckItem) &&
+    !(report.needs_human_detail ?? []).some(detail => !isLikenessCheckItem(detail?.item));
+}
+
+function latestReportAttemptForSlot(filmDir, shotId, kind, endpoint, inputs) {
+  const sources = new Set((inputs ?? []).map(i => i.sha256?.toLowerCase()).filter(Boolean));
+  const shotDir = join(resolve(filmDir), 'qc', shotId);
+  if (!existsSync(shotDir)) return 0;
+  let latestAttempt = 0;
+  for (const ent of readdirSync(shotDir, { withFileTypes: true })) {
+    if (!ent.isDirectory() || !/^v\d+$/.test(ent.name)) continue;
+    const num = Number(ent.name.slice(1));
+    const rp = join(shotDir, ent.name, 'report.json');
+    if (!existsSync(rp)) continue;
+    try {
+      const st = lstatSync(rp);
+      if (st.isSymbolicLink() || !st.isFile()) continue;
+      const rep = JSON.parse(readFileSync(rp, 'utf8'));
+      if (rep.final_review_required || !['pass', 'needs_human'].includes(rep.result)) continue;
+      if (rep.result === 'needs_human' && !rep.inputs?.some(i => sources.has(i.sha256?.toLowerCase()))) continue;
+      // 混合待确认记录只记账，不能覆盖实际用于下单的观察项。
+      if (rep.result === 'needs_human' && rep.needs_human?.some(isLikenessCheckItem) && !isPendingLikenessOnly(rep)) continue;
+      const repKind = rep.kind || 'keyframe';
+      const repEndpoint = rep.endpoint || null;
+      if (repKind === kind && repEndpoint === (endpoint || null) && num > latestAttempt) {
+        latestAttempt = num;
+      }
+    } catch {
+      // 忽略损坏的其它尝试目录
+    }
+  }
+  return latestAttempt;
+}
+
+export function collectFilmLikenessObservations(filmDir, { shots, checkSource } = {}) {
+  const dir = resolve(filmDir);
+  const rows = readLikenessObservations(dir);
+  if (rows.length === 0) return [];
+  const film = readFilm(dir);
+  const shotOrder = Array.isArray(shots) ? new Map(shots.map((s, idx) => [String(s), idx])) : null;
+
+  // 同 (shot, attempt, item) 取账本最新一行
+  const byAttemptItem = new Map();
+  for (const row of rows) {
+    if (!row || row.type !== 'likeness_observation') continue;
+    if (!isLikenessCheckItem(row.item)) continue;
+    if (shotOrder && !shotOrder.has(row.shot)) continue;
+    if (!verifyDirectorSession(dir, film, row.recorded_by).ok) continue;
+    const key = `${row.shot}|${Number(row.attempt)}|${row.item}`;
+    byAttemptItem.set(key, row);
+  }
+
+  // 同 (shot, kind, endpoint, item) 只保留最高尝试号的有效观察项，且未被同一位置的新报告取代
+  const bySlotItem = new Map();
+  for (const row of byAttemptItem.values()) {
+    const kind = row.kind || 'keyframe';
+    const endpoint = row.endpoint || null;
+    const att = Number(row.attempt);
+    const reportRel = row.report_path || `qc/${row.shot}/v${att}/report.json`;
+    let reportFile;
+    try {
+      reportFile = resolvePlainFilmFile(dir, reportRel, '验片报告 report.json');
+    } catch {
+      continue;
+    }
+    if (sha256File(reportFile.abs).toLowerCase() !== String(row.report_sha256 || '').toLowerCase()) {
+      continue;
+    }
+    let report;
+    try {
+      report = readJsonFile(reportFile.abs, '验片报告 report.json');
+    } catch {
+      continue;
+    }
+    if (!isPendingLikenessOnly(report) || !report.needs_human.includes(row.item)) {
+      continue;
+    }
+    if (latestReportAttemptForSlot(dir, row.shot, kind, endpoint, report.inputs) > att) {
+      continue;
+    }
+    const slotKey = `${row.shot}|${kind}|${endpoint || ''}|${row.item}`;
+    const prev = bySlotItem.get(slotKey);
+    if (!prev || att > Number(prev.attempt)) {
+      bySlotItem.set(slotKey, { ...row, inputs: report.inputs ?? [] });
+    }
+  }
+
+  for (const row of bySlotItem.values()) {
+    for (const input of row.inputs) checkSource?.(input.sha256);
+  }
+  const active = [...bySlotItem.values()].map((row) => ({
+    observation_id: row.observation_id,
+    shot: row.shot,
+    attempt: Number(row.attempt),
+    kind: row.kind || 'keyframe',
+    ...(row.endpoint ? { endpoint: row.endpoint } : {}),
+    item: row.item,
+    reason: row.reason,
+    recorded_by: row.recorded_by,
+    recorded_at: row.recorded_at,
+    report_path: row.report_path,
+    report_sha256: row.report_sha256,
+    crops: Array.isArray(row.crops)
+      ? row.crops.map((c) => ({ path: c.path, sha256: String(c.sha256 || '').toLowerCase() }))
+      : [],
+  }));
+
+  active.sort((a, b) => {
+    if (shotOrder) {
+      const ia = shotOrder.get(a.shot) ?? Number.MAX_SAFE_INTEGER;
+      const ib = shotOrder.get(b.shot) ?? Number.MAX_SAFE_INTEGER;
+      if (ia !== ib) return ia - ib;
+    }
+    if (a.shot !== b.shot) return a.shot.localeCompare(b.shot);
+    if (a.attempt !== b.attempt) return a.attempt - b.attempt;
+    return a.item.localeCompare(b.item);
+  });
+
+  return active;
 }

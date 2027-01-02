@@ -1,6 +1,7 @@
+import { checkActualRefs, quarantineRecord, rejectQuarantinedSource } from './quarantine.mjs';
 import { sceneSourceSha256 } from './render-record.mjs';
 import { crc32 } from 'node:zlib';
-import { decodePng, isPngBuffer } from './qc-vision.mjs';
+import { decodePng, isPngBuffer, resolveLikenessObservationPass } from './qc-vision.mjs';
 import { frameReference, hasLastReference, resolveFrameEndpoint } from './qc-program.mjs';
 import { checkStanding, mjWebEditVersion, STANDING_CATEGORIES } from './standing.mjs';
 import { remoteAction, requireLocalLedger } from './remote-orders.mjs';
@@ -193,7 +194,8 @@ function checkOrderReference(dir, contract, report, endpoint) {
   let current;
   try {
     current = frameReference(dir, contract, endpoint);
-  } catch {
+  } catch (error) {
+    if (error?.ruleCode === 'QUARANTINED_IMAGE') throw error;
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'REFERENCE_CHANGED', '验片参考图无法核验');
   }
   if (ref?.endpoint !== endpoint || ref.source !== current.source || ref.source_sha256 !== current.sha256) {
@@ -202,8 +204,11 @@ function checkOrderReference(dir, contract, report, endpoint) {
 }
 
 function checkOrderSlot(dir, orders, shotId, file, sha256, endpoint) {
-  resolveFrameEndpoint({ orders, shotId, inputs:[{ file, sha256 }], endpoint, ordering:true });
   const qc = findLatestKeyframeQcReport(dir, shotId, sha256);
+  resolveFrameEndpoint({
+    orders, shotId, inputs:[{ file, sha256 }], endpoint, ordering:true,
+    reuseCheck: { dir, qc },
+  });
   if (qc?.data.endpoint && qc.data.endpoint !== endpoint) {
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'ENDPOINT_MISMATCH', '验片报告与视频输入槽位不一致');
   }
@@ -316,6 +321,71 @@ function mjOrderChannel(params) {
   return { channel, engine };
 }
 
+function mivoOrderChannel(params) {
+  const raw = [params.capability, params.routeDeclared]
+    .map(value => String(value || '').trim().toLowerCase())
+    .filter(Boolean);
+  const channels = raw.filter(value => value.startsWith('mivo-'));
+  if (!channels.length) return { channel: 'mivo' };
+  const channel = channels[0];
+  if (raw.some(value => value !== channel))
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'MIVO_CHANNEL_MISMATCH', 'Mivo 通道与声明路由不一致');
+  return { channel };
+}
+
+function assertExternalOrderStanding(dir, { channel, step, dedupeKey, opts }) {
+  const standing = checkStanding(dir, {
+    env: opts.env,
+    configPath: opts.configPath,
+    pubPath: opts.pubPath,
+    channel,
+    requestKey: dedupeKey,
+  });
+  if (standing.ok) return;
+
+  let hasStandingLedger = false;
+  try {
+    hasStandingLedger = Boolean(lstatSync(join(dir, 'standing', 'ledger.jsonl'), { throwIfNoEntry: false }));
+  } catch {
+    hasStandingLedger = true;
+  }
+  const isVideo = step === 'video';
+  const issues = standing.issues.filter((issue) => {
+    // 预算由 assertOrderBudgetAndModel 统一把关，去重与 --supersedes 由 orders.mjs 下方原逻辑把关，
+    // 不让开拍前 v*/receipts.jsonl 的无 request_key 回执（UNKNOWN_RECEIPT_STATE）误拦新单。
+    if (issue.category === STANDING_CATEGORIES.OVER_BUDGET) return false;
+    if (issue.category === STANDING_CATEGORIES.UNKNOWN_ORDER) return false;
+    if (issue.code === 'MISSING_STANDING_RECORD' && !hasStandingLedger) {
+      return false;
+    }
+    if (issue.category === STANDING_CATEGORIES.NEW_PLATFORM) {
+      if (isVideo) return false;
+      if (issue.code === 'MISSING_KIT' && !hasStandingLedger) return false;
+    }
+    return true;
+  });
+  if (issues.length === 0) return;
+
+  const kitNotAllowed = issues.find((issue) => issue.code === 'CHANNEL_NOT_IN_KIT');
+  if (kitNotAllowed) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, 'CHANNEL_NOT_IN_KIT', kitNotAllowed.message);
+  }
+  const kitError = issues.find((issue) => issue.category === STANDING_CATEGORIES.NEW_PLATFORM);
+  if (kitError) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, kitError.code || 'INVALID_KIT', kitError.message);
+  }
+  const revoked = issues.find((issue) => issue.category === STANDING_CATEGORIES.REVOKED);
+  if (revoked) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, revoked.code || 'STANDING_REVOKED', revoked.message);
+  }
+  const standingBasis = issues.find((issue) => issue.category === STANDING_CATEGORIES.MISSING_BASIS);
+  if (standingBasis) {
+    throw new VsError(EXIT_CODES.RULE_REJECTED, standingBasis.code || 'INVALID_STANDING', standingBasis.message);
+  }
+  const first = issues[0];
+  throw new VsError(EXIT_CODES.RULE_REJECTED, first.code || 'EGRESS_DENIED', first.message);
+}
+
 export function validateOrderGate(filmDir, params, opts = {}) {
   const dir = resolve(filmDir);
   const film = readFilm(dir);
@@ -324,13 +394,17 @@ export function validateOrderGate(filmDir, params, opts = {}) {
   const step = String(params.step || '').trim();
   const service = String(params.service || 'mivo').trim().toLowerCase();
   const mj = service === 'mj-web';
-  const { channel, engine } = mj ? mjOrderChannel(params) : { channel: service };
+  const { channel, engine } = mj
+    ? mjOrderChannel(params)
+    : service === 'mivo'
+      ? mivoOrderChannel(params)
+      : { channel: service };
   if (!mj && !['mivo', 'local', 'local-render'].includes(service))
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'EGRESS_DENIED', '禁止向新服务下单');
   if (params.slot !== undefined && (typeof params.slot !== 'string' || !/^[a-z0-9_-]+$/.test(params.slot)))
     throw new VsError(EXIT_CODES.RULE_REJECTED, 'INVALID_SLOT', '槽位仅支持小写字母、数字、短横线和下划线');
   const rawRefs = Array.isArray(params.refs) ? params.refs.filter(Boolean) : [];
-  if (orders.some(r => r.voided_files?.length)) {
+  if (orders.some(r => r.voided_files?.length || r.quarantine || r.type === 'quarantine')) {
     for (const value of [...rawRefs, params.inputFile, params.inputSha, params.lastFile]) {
       if (value) rejectVoidedImage(orders, resolveFileOrSha(dir, value).sha256);
     }
@@ -417,7 +491,7 @@ export function validateOrderGate(filmDir, params, opts = {}) {
   }
 
   // Signed budget balance (NO_BUDGET) and approved video model (MODEL_NOT_APPROVED) gate (issue #284)
-  assertOrderBudgetAndModel(
+  const budgetGate = assertOrderBudgetAndModel(
     dir,
     {
       film,
@@ -572,8 +646,9 @@ export function validateOrderGate(filmDir, params, opts = {}) {
       );
     }
 
-    // 5. Latest QC must be pass (INPUT_NOT_PASSED); candidate-stage face_closeup pass requires final double-QC first.
-    if (!latestQc || latestQc.data?.result !== 'pass' || latestQc.data?.final_review_required === true) {
+    // 5. Latest QC must be pass (INPUT_NOT_PASSED), or only likeness needs_human with a valid director observation;
+    // candidate-stage face_closeup pass still requires final double-QC first.
+    if (!latestQc || latestQc.data?.final_review_required === true) {
       const reason =
         latestQc?.data?.final_review_required === true
           ? `镜头 ${params.shot} 输入图只有候选版单路验片（只过 video-qc），须按 --stage final --force 补齐双人复核后再下视频单`
@@ -583,6 +658,26 @@ export function validateOrderGate(filmDir, params, opts = {}) {
         latest_result: latestQc?.data?.result ?? null,
         ...(latestQc?.data?.final_review_required === true ? { final_review_required: true } : {}),
       });
+    }
+    if (latestQc.data?.result !== 'pass') {
+      const obsPass = resolveLikenessObservationPass(dir, {
+        film,
+        reportPath: latestQc.path,
+        report: latestQc.data,
+        inputSha,
+      });
+      if (!obsPass.ok) {
+        throw new VsError(
+          EXIT_CODES.RULE_REJECTED,
+          'INPUT_NOT_PASSED',
+          `镜头 ${params.shot} 输入图最新验片结论不是 pass（当前：${latestQc.data?.result ?? '无验片记录'}；${obsPass.reason}）`,
+          {
+            shot: params.shot,
+            latest_result: latestQc.data?.result ?? null,
+            observation_rejected: obsPass.reason,
+          },
+        );
+      }
     }
 
     // 6. Contract sha256 must match current contract (CONTRACT_CHANGED)
@@ -607,7 +702,8 @@ export function validateOrderGate(filmDir, params, opts = {}) {
       lastEvidence = lastFrameEvidence(dir, params, lineageIndex) ?? { last_reason_missing: true };
       if (params.lastFile) {
         const sha = lastEvidence.last_sha;
-        const tail = checkOrderSlot(dir, orders, params.shot, params.lastFile, sha, 'last')?.data;
+        const tailQc = checkOrderSlot(dir, orders, params.shot, params.lastFile, sha, 'last');
+        const tail = tailQc?.data;
         if (hasLastReference(currentContract)) {
           if (!sha || !lastEvidence.last_lineage) {
             throw new VsError(EXIT_CODES.RULE_REJECTED, 'NO_LINEAGE', '尾帧不可读或缺少合法来路');
@@ -615,8 +711,19 @@ export function validateOrderGate(filmDir, params, opts = {}) {
           if (sha === inputSha || (tail && tail.endpoint !== 'last')) {
             throw new VsError(EXIT_CODES.RULE_REJECTED, 'ENDPOINT_MISMATCH', '尾帧须有独立的尾端验片记录');
           }
-          if (tail?.result !== 'pass' || tail.final_review_required) {
+          if (!tail || tail.final_review_required) {
             throw new VsError(EXIT_CODES.RULE_REJECTED, 'INPUT_NOT_PASSED', '尾帧最新验片未通过');
+          }
+          if (tail.result !== 'pass') {
+            const tailObs = resolveLikenessObservationPass(dir, {
+              film,
+              reportPath: tailQc.path,
+              report: tail,
+              inputSha: sha,
+            });
+            if (!tailObs.ok) {
+              throw new VsError(EXIT_CODES.RULE_REJECTED, 'INPUT_NOT_PASSED', `尾帧最新验片未通过（${tailObs.reason}）`);
+            }
           }
           if (tail.contract_sha256 !== currentContract.contract_sha256) {
             throw new VsError(EXIT_CODES.RULE_REJECTED, 'CONTRACT_CHANGED', '尾帧契约发生变化');
@@ -630,6 +737,7 @@ export function validateOrderGate(filmDir, params, opts = {}) {
   // Dedupe check (when not superseding a timed-out order)
   const baseKey = `${params.shot}|${version}|${step}|${inputSha || ''}`;
   const dedupeKey = params.slot ? `${baseKey}|${params.slot}` : baseKey;
+  const replaced = String(params.supersedes ?? '').trim();
   if (mj) {
     const standing = checkStanding(dir, { env: opts.env, configPath: opts.configPath, pubPath: opts.pubPath,
       channel, requestKey: dedupeKey });
@@ -638,9 +746,10 @@ export function validateOrderGate(filmDir, params, opts = {}) {
       throw new VsError(EXIT_CODES.RULE_REJECTED, unknown ? 'CHECK_ORDER_FIRST' : 'EGRESS_DENIED',
         (unknown || standing.issues[0]).message);
     }
+  } else if (budgetGate.billing.paid) {
+    assertExternalOrderStanding(dir, { channel, step, dedupeKey, opts });
   }
   assertRepairStrategy(orders, params);
-  const replaced = String(params.supersedes ?? '').trim();
   if (modern && replaced) {
     const original = orders.find(o => o.type === 'order' && o.order_id === replaced);
     if (!original || original.shot !== params.shot || original.step !== step ||
@@ -773,15 +882,82 @@ function lastFrameEvidence(dir, { lastFile, lastSkipReason }, index) {
   }
 }
 
-export function listOrders(filmDir, { orderId, shot, service, pending } = {}) {
+export const UNKNOWN_ACCEPTANCE_MS = 2 * 60 * 60 * 1000;
+const STARTED_PROGRESS_STATES = new Set(['running', 'started', 'generating', 'done']);
+
+function normalizePlatformOrderId(value) {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+function isStartedProgressRow(row) {
+  const state = typeof row?.state === 'string' ? row.state.trim().toLowerCase() : '';
+  const pct = Number(row?.progress);
+  return STARTED_PROGRESS_STATES.has(state) || (Number.isFinite(pct) && pct > 0);
+}
+
+function activeElapsedMs(createdMs, nowMs, intervals = [], currentPause = null) {
+  let elapsed = nowMs - createdMs;
+  for (const [start, end] of intervals) {
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    elapsed -= Math.max(0, Math.min(nowMs, end) - Math.max(createdMs, start));
+  }
+  if (currentPause) {
+    const pauseStart = Date.parse(currentPause.at);
+    if (Number.isFinite(pauseStart) && nowMs > pauseStart) {
+      elapsed -= Math.max(0, nowMs - Math.max(createdMs, pauseStart));
+    }
+  }
+  return elapsed;
+}
+
+function resolveOrderNowMs(now) {
+  if (now === undefined || now === null) return Date.now();
+  if (typeof now === 'number' && Number.isFinite(now)) return now;
+  if (now instanceof Date && Number.isFinite(now.getTime())) return now.getTime();
+  if (typeof now === 'string' && now.trim()) {
+    const ms = Date.parse(now);
+    if (Number.isFinite(ms)) return ms;
+  }
+  throw new VsError(EXIT_CODES.ERROR, 'INVALID_TIME', `无效的时间参数：${String(now)}`);
+}
+
+function resolveOrderReadState(row, { end, platformOrderId, started, nowMs, pauseIntervals, currentPause }) {
+  if (end) return end.type === 'fail' ? 'failed' : 'collected';
+  if (!platformOrderId && !started && row.step !== 'render') {
+    const createdMs = typeof row.created_at === 'string' && row.created_at.trim()
+      ? Date.parse(row.created_at)
+      : NaN;
+    if (
+      Number.isFinite(createdMs) &&
+      activeElapsedMs(createdMs, nowMs, pauseIntervals, currentPause) >= UNKNOWN_ACCEPTANCE_MS
+    ) {
+      return 'unknown_acceptance';
+    }
+  }
+  return 'pending';
+}
+
+export function listOrders(filmDir, { orderId, shot, service, pending, now } = {}) {
   const rows = readOrders(filmDir);
+  const nowMs = resolveOrderNowMs(now);
+  const { current: currentPause, intervals: pauseIntervals } = readPauses(filmDir);
   const filterService = String(service ?? '').trim().toLowerCase();
   const receipts = new Map();
+  const progressPlatformIds = new Map();
+  const startedOrderIds = new Set();
   for (const row of rows) {
     // 与去重和预算一致，收取凭据优先于失败记录。
     if (row.type === 'collect' || row.source === 'collect' ||
         (row.type === 'fail' && !receipts.has(row.order_id))) {
       receipts.set(row.order_id, row);
+    } else if (row.type === 'progress' && row.order_id) {
+      const pid = normalizePlatformOrderId(row.platform_order_id);
+      if (pid && !progressPlatformIds.has(row.order_id)) {
+        progressPlatformIds.set(row.order_id, pid);
+      }
+      if (isStartedProgressRow(row)) {
+        startedOrderIds.add(row.order_id);
+      }
     }
   }
   const orders = [];
@@ -792,11 +968,24 @@ export function listOrders(filmDir, { orderId, shot, service, pending } = {}) {
     if (filterService && rowService !== filterService) continue;
     const end = receipts.get(row.order_id);
     if (pending && end) continue;
+    const platformOrderId =
+      normalizePlatformOrderId(end?.platform_order_id) ??
+      normalizePlatformOrderId(row.platform_order_id) ??
+      progressPlatformIds.get(row.order_id) ??
+      null;
+    const state = resolveOrderReadState(row, {
+      end,
+      platformOrderId,
+      started: startedOrderIds.has(row.order_id),
+      nowMs,
+      pauseIntervals,
+      currentPause,
+    });
     orders.push({
-      order_id: row.order_id, state: !end ? 'pending' : end.type === 'fail' ? 'failed' : 'collected',
+      order_id: row.order_id, state,
       service: rowService, shot: row.shot, version: row.version, step: row.step,
       slot: row.slot ?? null, dedupe_key: row.dedupe_key ?? null,
-      platform_order_id: end?.platform_order_id ?? row.platform_order_id ?? null, files: end?.files ?? [],
+      platform_order_id: platformOrderId, files: end?.files ?? [],
       created_at: row.created_at ?? null, collected_at: end?.collected_at ?? null, failed_at: end?.failed_at ?? null,
     });
   }
@@ -1054,6 +1243,17 @@ export function recollectOrder(filmDir, params) {
   return params.dryRun ? run() : withOrderLock(dir, run);
 }
 
+export function quarantineOrder(dir, flags, env = process.env) {
+  return withOrderLock(dir, () => {
+    const film = readFilm(dir);
+    const rows = readOrders(dir);
+    requireLocalLedger(film, rows);
+    const record = quarantineRecord(dir, film, rows, flags, env);
+    if (record) appendOrderRecord(dir, record);
+    return { ok: true, already_quarantined: !record, record };
+  });
+}
+
 function collectOrderLocked(filmDir, params, opts = {}) {
   const dir = resolve(filmDir);
   const orderId = String(params.orderId ?? '').trim();
@@ -1069,6 +1269,7 @@ function collectOrderLocked(filmDir, params, opts = {}) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'ORDER_NOT_FOUND', `找不到订单：${orderId}`);
   }
 
+  const referenceCheck = checkActualRefs(dir, orig, params.actualRefs);
   let receipt = null;
   if (params.receiptPath) {
     receipt = readJsonFile(resolve(params.receiptPath), '回执文件');
@@ -1177,6 +1378,7 @@ function collectOrderLocked(filmDir, params, opts = {}) {
           ? lastFrameEvidence(dir, params, buildLineageIndex(orders))
           : undefined),
         files: fileEntries,
+        ...referenceCheck,
         route_declared: routeDeclared,
         route_actual: routeActual,
         credits,
@@ -2180,6 +2382,7 @@ export function verifySingleDraftDeriveCut(dir, rows, shot, entry, info, ctx) {
       (err.output_path && sameRealPath(dir, err.output_path, info.cutReal)),
   );
   if (matchedOutErr) {
+    rejectQuarantinedSource(matchedOutErr);
     const label = matchedOutErr.kind === 'splice' ? '拼接记录' : '派生记录';
     return {
       ok: false,
@@ -2546,6 +2749,7 @@ export function readNewShotDerive(dir, rows, shot, segment, ctx = {}) {
       err.kind === 'derive' &&
       (err.shot === shot || (!err.shot && recLower && shotTokenRe.test(basename(recLower))));
     if (directCandidate || conflictCandidate || shotDeriveErr) {
+      rejectQuarantinedSource(err);
       const recLabel = conflictCandidate ? conflictCandidate.rel : err.record || candidates[0]?.rel || `edit/${shot}-derive.json`;
       return {
         found: true,
@@ -2768,6 +2972,8 @@ export function resolveDeriveProvenance(dir, rows, videoPath, { shot = null, bas
 
   const actualCutSha = sha256File(absVideo);
   const ctx = loadSingleDraftDeriveContext(resolvedDir, rows, { baseLineageIndex, spliceLineage });
+  rejectQuarantinedSource(ctx.spliceLineage.errors?.find(err =>
+    err.code === 'QUARANTINED_IMAGE' && err.actual_output_sha256 === actualCutSha));
   const node = ctx.spliceLineage.nodes.get(actualCutSha);
   if (!node || node.source !== 'derive') return null;
   if (!sameRealPath(resolvedDir, node.path, absReal)) return null;
@@ -2874,6 +3080,7 @@ function verifyShotCutLineage(dir, rows, shot, shotEntries, ctx) {
                 (err.output_path && sameRealPath(dir, err.output_path, info.cutReal))),
           );
           if (matchedDeriveErr) {
+            rejectQuarantinedSource(matchedDeriveErr);
             pushIssue(
               'CUT_ORDER_MISMATCH',
               `镜头 ${shot} 入剪片段 ${e.cut_file} 不属于账本单号 ${e.order_id} 的收取/裁帧来路（派生记录 ${matchedDeriveErr.record} 无效：${matchedDeriveErr.reason}）`,
@@ -2917,6 +3124,7 @@ function verifyShotCutLineage(dir, rows, shot, shotEntries, ctx) {
           (err.output_path && sameRealPath(dir, err.output_path, info.cutReal))),
     );
     if (blockingErr) {
+      rejectQuarantinedSource(blockingErr);
       pushIssue(
         'CUT_ORDER_MISMATCH',
         `双源镜 ${shot} 入剪片段 ${e.cut_file} 存在冲突或无效的剪辑记录（${blockingErr.record}：${blockingErr.reason}）`,

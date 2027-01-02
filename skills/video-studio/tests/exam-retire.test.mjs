@@ -248,6 +248,22 @@ function setupLikenessFixture(t) {
           basis: 'G0',
         },
       },
+      ...Array.from({ length: 8 }, (_, idx) => {
+        const id = `L${String(idx + 6).padStart(2, '0')}`;
+        const asset = writeExamAsset(e.libDir, `${id}.png`, 210 + idx);
+        return {
+          id,
+          file: asset.file,
+          sha256: asset.sha256,
+          answer: { has_defect: true, defect: 'character_drift' },
+          source: {
+            type: 'ruling_drift',
+            character: idx % 2 === 0 ? 'E' : 'F',
+            file: `refs/extra-drift-${id.toLowerCase()}.png`,
+            basis: `ruling-${id.toLowerCase()}`,
+          },
+        };
+      }),
     ],
   };
   writeJson(mPath, m);
@@ -522,7 +538,10 @@ test('SC2 出包与可信夹具：撤题后不再出包、原剔除参考图进�
   assert.equal(postPackRes.status, 0, postPackRes.stderr || postPackRes.stdout);
   const postPack = JSON.parse(postPackRes.stdout);
   const postKey = examKey(fx.libDir, SUITE, postPack.pack_id);
-  assert.deepEqual([...postKey.manifest_items].sort(), ['L02', 'L03', 'L04', 'L05']);
+  assert.deepEqual(
+    [...postKey.manifest_items].sort(),
+    ['L02', 'L03', 'L04', 'L05', 'L06', 'L07', 'L08', 'L09', 'L10', 'L11', 'L12', 'L13'],
+  );
   assert.equal(postKey.manifest_items.includes('L01'), false);
 
   const postCharERefs = postKey.character_references.find((r) => r.character.id === 'E')?.files || [];

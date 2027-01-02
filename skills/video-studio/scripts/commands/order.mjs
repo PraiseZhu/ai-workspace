@@ -4,7 +4,7 @@ import {
   listOrders,
   draftAction,
   checkBudgetLedger,
-  collectOrder, recollectOrder,
+  collectOrder, recollectOrder, quarantineOrder,
   failOrder,
   legacyMapAction,
   trimOrderClip,
@@ -12,13 +12,15 @@ import {
 import { EXIT_CODES, VsError, parseCliArgs, expandHome } from '../lib/paths.mjs';
 import { storageOptionsFromFlags } from '../lib/storage-preflight.mjs';
 
-export const summary = '管理付费下单：check / list / add / collect / recollect / trim / fail / upgrade / remind / reply / legacy-preview / legacy-map（orders.jsonl 只追加）';
+export const summary = '管理付费下单：check / list / add / collect / quarantine / recollect / trim / fail / upgrade / remind / reply / legacy-preview / legacy-map（orders.jsonl 只追加）';
 export const usage = [
   'vs.mjs order add|collect|reply|upgrade --film <隔离目录> --order <订单号> --remote <模拟回执.json> [--json]',
   'vs.mjs order list --film <目录> [--order <号>] [--shot <镜>] [--service <服务>] [--pending] [--json]',
   'vs.mjs order check --film <目录> --ledger mivo [--shot <镜号>] [--est <张数>] [--est-videos <段数>] [--est-sec <秒数>] [--json]',
   'vs.mjs order add --film <目录> --order <任务号> --shot <镜头号> --step <步骤> --maker-model <模型> [--segment <段号>] [--resolution 480p] [--defect <问题>] [--method <方法>] [--service <服务>] [--slot <帧位>] [--input-size <尺寸>] [--lip-sync] [--extend-video] [--audio-input] [--source-video <视频>] [--video-model <视频模型>] [--input <图>] [--last <图>] [--last-skip-reason <原因>] [--input-sha <sha>] [--ref <参考图> ...] [--refs <逗号分隔>] [--bible <设定卡>] [--duration <秒>] [--with-audio] [--edit-video] [--capability <通道>] [--route <通道>] [--version <N>] [--expect-min <分钟>] [--owner <会话>] [--supersedes <原单号>] [--json]',
   'vs.mjs order collect --film <目录> --order <任务号> [--last <图>] [--last-skip-reason <原因>] [--files <路径,…>] [--file <路径> ...] [--route <实际通道>] [--platform-id <平台单号>] [--receipt <回执.json>] [--cost <数>] [--json]',
+  '  mj-web 必填 --actual-refs <片内路径或 SHA-256，逗号分隔，无则 none>，同时核对详情页参数文字和参考图标的无障碍标签（如仅标签显示 Edit Reference）',
+  'vs.mjs order quarantine --film <目录> --order <单号> --reason <依据> --evidence <片内证据文件> [--sha <变体指纹>]... [--json]',
   'vs.mjs order recollect --film <目录> --order <原单号> --platform-order <平台任务号> --file <新图> ... --reason <原因> [--evidence <证据>] [--dry-run] [--json]',
   'vs.mjs order trim --film <目录> --order <视频单号> [--file <原片段>] [--shot <镜头号>] [--start <起始帧，默认 0>] [--end <结束帧，含>] [--out <shots/ 下输出路径>] [--json]',
   'vs.mjs order upgrade --film <目录> --draft <草稿单号> --order <升档单号> [--owner <会话>] [--json]',
@@ -54,13 +56,13 @@ export async function run(argv, ctx = {}) {
 
   const { flags } = parseCliArgs(rest, {
     booleanFlags: ['dry-run', 'pending', 'json', 'help', 'check', 'with-audio', 'edit-video', 'lip-sync', 'extend-video', 'audio-input'],
-    arrayFlags: ['ref', 'refs', 'file', 'files'],
+    arrayFlags: [...(sub === 'quarantine' ? ['sha'] : []), 'ref', 'refs', 'file', 'files'],
   });
   if (flags.help) {
     process.stdout.write(`${usage}\n`);
     return EXIT_CODES.OK;
   }
-  if (Object.entries(flags).some(([key, value]) => Array.isArray(value) && !['ref','refs','file','files'].includes(key)))
+  if (Object.entries(flags).some(([key, value]) => Array.isArray(value) && !(sub === 'quarantine' && key === 'sha') && !['ref','refs','file','files'].includes(key)))
     throw new VsError(2, 'INVALID_ORDER', '单值参数不能重复');
   if (!flags.film?.trim()) {
     throw new VsError(EXIT_CODES.CHECK_FAILED, 'MISSING_FILM', `order ${sub} 需要提供 --film <目录>`);
@@ -220,6 +222,15 @@ export async function run(argv, ctx = {}) {
     return EXIT_CODES.OK;
   }
 
+  if (sub === 'quarantine') {
+    const allowed = ['film', 'order', 'reason', 'evidence', 'sha', 'json'];
+    if (Object.keys(flags).some(key => !allowed.includes(key)))
+      throw new VsError(2, 'INVALID_QUARANTINE', usage);
+    const result = quarantineOrder(flags.film, flags, ctx.env);
+    process.stdout.write((asJson ? JSON.stringify(result) : 'QUARANTINED ' + flags.order) + '\n');
+    return EXIT_CODES.OK;
+  }
+
   if (sub === 'recollect') {
     const allowed = ['film','order','platform-order','file','reason','evidence','dry-run','json'];
     if (Object.keys(flags).some(k => !allowed.includes(k))) {
@@ -242,6 +253,7 @@ export async function run(argv, ctx = {}) {
       {
         orderId: flags.order,
         files,
+        actualRefs: flags['actual-refs'],
         routeActual: flags.route,
         lastFile: flags.last,
         lastSkipReason: flags['last-skip-reason'],
@@ -256,7 +268,7 @@ export async function run(argv, ctx = {}) {
     } else {
       const driftTag = res.record.route_drift ? ' route_drift=true' : '';
       process.stdout.write(
-        `ORDER_COLLECTED ${res.record.order_id} files=${res.record.files.length}${driftTag}\n`,
+        `ORDER_COLLECTED ${res.record.order_id} files=${res.record.files.length}${driftTag}${res.record.quarantine ? " " + res.record.quarantine : ""}\n`,
       );
     }
     return EXIT_CODES.OK;
@@ -313,5 +325,5 @@ export async function run(argv, ctx = {}) {
     return EXIT_CODES.OK;
   }
 
-  throw new VsError(EXIT_CODES.CHECK_FAILED, 'UNKNOWN_SUBCOMMAND', `order 不支持子动作：${sub}（支持 check|list|add|collect|recollect|trim|fail|upgrade|remind|reply|legacy-preview|legacy-map）`);
+  throw new VsError(EXIT_CODES.CHECK_FAILED, 'UNKNOWN_SUBCOMMAND', `order 不支持子动作：${sub}（支持 check|list|add|collect|quarantine|recollect|trim|fail|upgrade|remind|reply|legacy-preview|legacy-map）`);
 }

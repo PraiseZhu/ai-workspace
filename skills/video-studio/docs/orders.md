@@ -21,7 +21,21 @@ node scripts/vs.mjs order list --film "$film" --service mj-web --pending --json
 
 成功后执行 `order collect --film "$film" --order frame-a --platform-id "$platformId" --file "$output"`，用 `audit --film "$film" --sha "$sha"` 追溯来路。关键帧验片通过后才可作为视频输入。只有确认失败才执行 `order fail --film "$film" --order frame-a --reason "$reason"`，随后可换新单号重试。
 
-`order list` 只读原账本，可按 `--order`、`--shot`、`--service` 组合筛选。JSON 的 `orders` 列表显示 `pending`、`collected` 或 `failed`，保留帧位、平台单号、文件指纹与时间。旧单缺服务名时按 `mivo` 读取。
+`order list` 只读原账本，可按 `--order`、`--shot`、`--service` 组合筛选。JSON 的 `orders` 列表显示 `pending`、`unknown_acceptance`、`collected` 或 `failed`，保留帧位、平台单号、文件指纹与时间。旧单缺服务名时按 `mivo` 读取。
+
+### 受理未知（`unknown_acceptance`）
+
+外部订单（非本机 `render`）未收取也未失败，且没有开始生成（`progress` 未进入 `running`/`started`/`generating`/`done` 且进度不为正），若下单满 2 小时（扣除 `pauses.jsonl` 中已登记的暂停区间）仍没有非空平台单号（原单行和 `progress` 行均无 `platform_order_id`），`order list` 读回状态为 `unknown_acceptance`；该状态仅在只读回查时计算，不改写 `orders.jsonl`，且仍包含在 `--pending` 列表中。已有非空平台单号、已开始生成、已收取或已失败的单状态不变。
+
+标为 `unknown_acceptance` 后**只查不重下**：不会自动重下或自动催收，也不放宽重复下单和付费额度检查；同去重键再次下单仍报 `CHECK_ORDER_FIRST`，复用单号仍报 `DUPLICATE_ORDER_ID`。核实平台历史与素材库后，有结果则执行 `order collect`，确认未受理或失败则执行 `order fail`。
+
+## 外部出图通道画风套装门禁
+
+`vs.mjs order add` 对所有会付费或外传的外部**出图**通道（包括 `mj-web`、`mivo` 等）在下单前都会按对应通道核对片子的画风套装与按片授权（`standing`），不只核 `mj-web`；**视频单（`--step video`）照旧由已签视频模型、预算和范围门禁把关**，不按静态图画风套装拦下。
+
+- **套装外通道拒收**：片子已绑定画风套装但本次外部出图通道不在套装允许列表内（例如套装只有 `mj-web-9` 时执行 `order add --service mivo` 静图单），以退出码 `3`、`CHANNEL_NOT_IN_KIT` 拒收，不向 `orders.jsonl` 写任何行（即使尚未建 `standing/ledger.jsonl` 也不被缺依据错误掩盖，传入 `--supersedes` 也不能绕过）。
+- **套装与授权异常拒收**：套装冲突或损坏（`KIT_CONFLICT` / `INVALID_KIT`）时外部出图下单拒收；已建 `standing/ledger.jsonl` 但授权已撤回、意图改口或账本损坏时，外部出图单与视频单均拒收不写账。
+- **不误拦范围**：套装包含对应通道（如含 `mivo-9` / `mivo-edit`）时照常下单；本机做法 C 渲染（`--step render --service local|local-render`）不走外部通道套装门禁；未绑定画风套装且未建 `standing/ledger.jsonl` 的旧片子与测试夹具照原样放行；带 `--supersedes` 的合法补单不被 `standing` 的在途单未知状态（`UNKNOWN_ORDER`）误拦；`mj-web` 原有外传门禁与错误码（`EGRESS_DENIED` / `CHECK_ORDER_FIRST`）保持不变。
 
 ## 用户暂停期间
 
@@ -103,7 +117,7 @@ node scripts/vs.mjs resume --film "$film" --scope preproduction --by "$recorder"
 
 | 规则码 | 拦截条件 |
 |---|---|
-| `INPUT_NOT_PASSED` | 输入图最新关键帧验片 `report.json` 缺失或 `result !== "pass"` |
+| `INPUT_NOT_PASSED` | 输入图最新关键帧验片 `report.json` 缺失，或既非 `result === "pass"` 也不满足「仅因 `likeness` 待你看且已由片子主控登记有效观察项」（含 `final_review_required: true`、`hands`/`same_verifier`/`program`/`route_drift` 等非 `likeness` 待你看项、`fail` 结论，或观察项报告/裁图指纹不符） |
 | `CHAIN_INCOMPLETE` | 输入图来路链缺少 `film.json.required_chain` 中任一步骤 |
 | `CONTRACT_CHANGED` | 验片报告记录的 `contract_sha256` 与当前 `vs.mjs contract` 不一致 |
 | `NO_LINEAGE` | 输入图在 `orders.jsonl` 中查不到合法来路 |

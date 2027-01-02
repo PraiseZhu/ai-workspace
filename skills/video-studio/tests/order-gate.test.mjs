@@ -4,10 +4,11 @@ import { once } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { sha256File } from '../scripts/lib/film.mjs';
+import { sha256Buffer, sha256File } from '../scripts/lib/film.mjs';
 import { appendOrderRecord } from '../scripts/lib/orders.mjs';
 import { FIXTURES_DIR, createTempEnv, runVs, writeSyntheticPng } from './fixtures/helpers.mjs';
 import { createTestSigningEnv, grantSignedBudget } from './fixtures/approvals/signing-helpers.mjs';
+import { signGate } from './fixtures/accept/make-film.mjs';
 import { buildLegacyV8Fixture } from './fixtures/legacy-v8/build.mjs';
 import { runStep } from './fixtures/legacy-v8/harness.mjs';
 import { skipIfCiMissingFfmpeg } from './fixtures/qc/make-fixtures.mjs';
@@ -1100,5 +1101,652 @@ test('scope 最新版为 change 且预算漂移时，无论是否传 --shot 均�
     assert.equal(res.status, 3, `args=${extraArgs.join(' ')}: ${res.stdout}${res.stderr}`);
     const body = JSON.parse(res.stdout);
     assert.equal(body.approved?.images ?? 0, 0, `approved.images should be 0: ${res.stdout}`);
+  }
+});
+
+function setupKitStandingFixture(
+  t,
+  {
+    channels = ['mj-web-9'],
+    bindCast = true,
+    filmKit = null,
+    recordStanding = true,
+    withVideoInput = false,
+  } = {},
+) {
+  const tmp = createTempEnv('vs-order-kit-');
+  t.after(tmp.cleanup);
+  const signing = createTestSigningEnv(tmp.root, tmp.env);
+  const dir = join(tmp.root, 'film');
+  cpSync(join(FIXTURES_DIR, 'film-sample'), dir, { recursive: true });
+  writeFileSync(join(dir, 'orders.jsonl'), '', 'utf8');
+
+  const filmPath = join(dir, 'film.json');
+  const film = JSON.parse(readFileSync(filmPath, 'utf8'));
+  film.required_chain = ['keyframe'];
+  film.egress_allowlist = [
+    { pattern: 'characters/ai/**', services: ['mivo', 'mj-web'], requires_gate: 'g0' },
+  ];
+  if (filmKit !== null) {
+    film.style = { ...film.style, kit: filmKit };
+  }
+  writeFileSync(filmPath, JSON.stringify(film, null, 2));
+
+  if (bindCast && channels !== null) {
+    const cast = join(dir, 'cast', 'v8-production');
+    mkdirSync(cast, { recursive: true });
+    const snapshot = Buffer.from(
+      JSON.stringify({
+        kit: { id: 'test-kit', model: 'midjourney', version: '9', channels },
+      }),
+    );
+    const id = sha256Buffer(snapshot);
+    writeFileSync(join(cast, 'current'), id);
+    writeFileSync(join(cast, `${id}.json`), snapshot);
+  }
+
+  signGate(signing, dir, 'egress', ['film.json']);
+  grantSignedBudget(dir, signing, { gate: 'g0', videoModel: 'minimax-h3' });
+
+  const run = (expectedStatus, ...args) => {
+    const res = signing.runVs([...args, '--film', dir, '--json'], signing.envVerify);
+    assert.equal(res.status, expectedStatus, `${args.join(' ')}\nstdout=${res.stdout}\nstderr=${res.stderr}`);
+    return JSON.parse(res.stdout);
+  };
+
+  if (recordStanding) {
+    run(
+      0,
+      'intent',
+      'add',
+      '--id',
+      'auth-kit',
+      '--quote',
+      '本片按签批准许主控推进',
+      '--message',
+      'msg-kit-1',
+      '--at',
+      '2026-12-26T00:00:00.000Z',
+    );
+    run(0, 'standing', 'record', '--intent', 'auth-kit', '--at', '2026-12-26T00:01:00.000Z');
+  }
+
+  let videoInput = null;
+  if (withVideoInput) {
+    const kfPath = writeSyntheticPng(join(dir, 'shots', 'S06', 'v1', 'first.png'), 1920, 1080, 'kf-kit');
+    const kfSha = sha256File(kfPath);
+    appendOrderRecord(dir, {
+      type: 'collect',
+      source: 'collect',
+      order_id: 'seed-kf',
+      shot: 'S06',
+      step: 'keyframe',
+      files: [{ path: 'shots/S06/v1/first.png', sha256: kfSha }],
+      sha256: kfSha,
+    });
+    const qcDir = join(dir, 'qc', 'S06', 'v1');
+    mkdirSync(qcDir, { recursive: true });
+    writeFileSync(
+      join(qcDir, 'report.json'),
+      JSON.stringify({
+        schema: 1,
+        shot: 'S06',
+        attempt: 1,
+        kind: 'keyframe',
+        result: 'pass',
+        inputs: [{ sha256: kfSha }],
+        contract_sha256: run(0, 'contract', '--shot', 'S06').contract_sha256,
+      }),
+    );
+    videoInput = kfPath;
+  }
+
+  const ledger = () => readFileSync(join(dir, 'orders.jsonl'), 'utf8');
+  return { dir, filmPath, run, ledger, videoInput, signing };
+}
+
+test('#1121 SC1 套装只有 mj-web-9 时，order add --service mivo 出图一律以 CHANNEL_NOT_IN_KIT 拒收且不写账（含无 standing 账本与带 --supersedes）', t => {
+  for (const recordStanding of [true, false]) {
+    const { run, ledger } = setupKitStandingFixture(t, { channels: ['mj-web-9'], recordStanding });
+    const before = ledger();
+    for (const [id, step, extra] of [
+      ['mivo-kf', 'keyframe', ['--capability', 'image.seedream']],
+      ['mivo-gen', 'gen', ['--capability', 'mivo.image.gen']],
+      ['mivo-edit', 'polish', ['--capability', 'mivo-edit']],
+      ['mivo-v9', 'upscale', ['--capability', 'mivo-9']],
+    ]) {
+      const res = run(
+        3,
+        'order',
+        'add',
+        '--service',
+        'mivo',
+        '--shot',
+        'S06',
+        '--step',
+        step,
+        '--maker-model',
+        'image.seedream',
+        '--order',
+        id,
+        ...extra,
+      );
+      assert.equal(res.code, 'CHANNEL_NOT_IN_KIT', `recordStanding=${recordStanding} id=${id}: ${JSON.stringify(res)}`);
+    }
+    const mismatch = run(
+      3,
+      'order',
+      'add',
+      '--service',
+      'mivo',
+      '--shot',
+      'S06',
+      '--step',
+      'keyframe',
+      '--maker-model',
+      'mivo-9',
+      '--order',
+      'mivo-mismatch',
+      '--capability',
+      'mivo-9',
+      '--route',
+      'mivo-8',
+    );
+    assert.equal(mismatch.code, 'MIVO_CHANNEL_MISMATCH');
+    assert.equal(ledger(), before, '拒收后 orders.jsonl 必须保持不变');
+  }
+
+  // 即使已有原单并传 --supersedes，套装外通道仍以 CHANNEL_NOT_IN_KIT 拒收
+  const { dir, run, ledger } = setupKitStandingFixture(t, { channels: ['mj-web-9'], recordStanding: true });
+  appendOrderRecord(dir, {
+    type: 'order',
+    order_id: 'old-pending',
+    service: 'mivo',
+    shot: 'S06',
+    version: 1,
+    step: 'keyframe',
+    dedupe_key: 'S06|1|keyframe|',
+    created_at: '2026-12-26T00:02:00.000Z',
+  });
+  const before = ledger();
+  const superseded = run(
+    3,
+    'order',
+    'add',
+    '--service',
+    'mivo',
+    '--shot',
+    'S06',
+    '--step',
+    'keyframe',
+    '--maker-model',
+    'image.seedream',
+    '--order',
+    'mivo-sup',
+    '--supersedes',
+    'old-pending',
+  );
+  assert.equal(superseded.code, 'CHANNEL_NOT_IN_KIT');
+  assert.equal(ledger(), before);
+});
+
+test('#1121 SC2 套装含 mivo 时照常下单；视频单、本机做法 C 渲染单、mj-web 单及 --supersedes 补单不被误拦', t => {
+  // 1. 套装含 mivo-9（有或无 standing/ledger.jsonl）照常下 mivo 出图单；不在套装的 mivo-8/mivo-edit 仍被拒
+  for (const recordStanding of [true, false]) {
+    const { run, ledger } = setupKitStandingFixture(t, { channels: ['mivo-9', 'mj-web-9'], recordStanding });
+    const added = run(
+      0,
+      'order',
+      'add',
+      '--service',
+      'mivo',
+      '--shot',
+      'S06',
+      '--step',
+      'keyframe',
+      '--maker-model',
+      'image.seedream',
+      '--capability',
+      'image.seedream',
+      '--order',
+      'mivo-ok-1',
+    );
+    assert.equal(added.ok, true);
+    assert.equal(added.order.service, 'mivo');
+
+    const beforeBlocked = ledger();
+    assert.equal(
+      run(
+        3,
+        'order',
+        'add',
+        '--service',
+        'mivo',
+        '--shot',
+        'S06',
+        '--step',
+        'gen',
+        '--maker-model',
+        'mivo-8',
+        '--capability',
+        'mivo-8',
+        '--order',
+        'mivo-bad-ver',
+      ).code,
+      'CHANNEL_NOT_IN_KIT',
+    );
+    assert.equal(
+      run(
+        3,
+        'order',
+        'add',
+        '--service',
+        'mivo',
+        '--shot',
+        'S06',
+        '--step',
+        'polish',
+        '--maker-model',
+        'mivo-edit',
+        '--capability',
+        'mivo-edit',
+        '--order',
+        'mivo-bad-edit',
+      ).code,
+      'CHANNEL_NOT_IN_KIT',
+    );
+    assert.equal(ledger(), beforeBlocked);
+
+    // 同去重键在途未收单：不带 --supersedes 报 CHECK_ORDER_FIRST，带 --supersedes 照常下单
+    assert.equal(
+      run(
+        3,
+        'order',
+        'add',
+        '--service',
+        'mivo',
+        '--shot',
+        'S06',
+        '--step',
+        'keyframe',
+        '--maker-model',
+        'image.seedream',
+        '--order',
+        'mivo-dup-pending',
+      ).code,
+      'CHECK_ORDER_FIRST',
+    );
+    const sup = run(
+      0,
+      'order',
+      'add',
+      '--service',
+      'mivo',
+      '--shot',
+      'S06',
+      '--step',
+      'keyframe',
+      '--maker-model',
+      'image.seedream',
+      '--order',
+      'mivo-sup-ok',
+      '--supersedes',
+      'mivo-ok-1',
+    );
+    assert.equal(sup.ok, true);
+    assert.equal(sup.order.supersedes, 'mivo-ok-1');
+  }
+
+  // 2. 套装含 mivo-edit 时 --capability mivo-edit 照常下单；仅含 mj-web-9/mivo-edit 时不能用 --route mivo-edit 混过 mivo.image.gen
+  {
+    const { run } = setupKitStandingFixture(t, { channels: ['mivo-9', 'mivo-edit'], recordStanding: true });
+    const editOk = run(
+      0,
+      'order',
+      'add',
+      '--service',
+      'mivo',
+      '--shot',
+      'S06',
+      '--step',
+      'polish',
+      '--maker-model',
+      'mivo-edit',
+      '--capability',
+      'mivo-edit',
+      '--order',
+      'mivo-edit-ok',
+    );
+    assert.equal(editOk.ok, true);
+  }
+  {
+    const { run, ledger } = setupKitStandingFixture(t, { channels: ['mj-web-9', 'mivo-edit'], recordStanding: true });
+    const before = ledger();
+    assert.equal(
+      run(
+        3,
+        'order',
+        'add',
+        '--service',
+        'mivo',
+        '--shot',
+        'S06',
+        '--step',
+        'gen',
+        '--maker-model',
+        'mivo-gen',
+        '--capability',
+        'mivo.image.gen',
+        '--route',
+        'mivo-edit',
+        '--order',
+        'mivo-edit-spoof',
+      ).code,
+      'MIVO_CHANNEL_MISMATCH',
+    );
+    assert.equal(ledger(), before);
+  }
+
+  // 3. 套装只有 mj-web-9 时：mj-web 单、本机做法 C 渲染单、已签视频单照常通过
+  {
+    const { run, videoInput } = setupKitStandingFixture(t, {
+      channels: ['mj-web-9'],
+      recordStanding: true,
+      withVideoInput: true,
+    });
+    assert.equal(
+      run(0, 'order', 'add', '--service', 'mj-web', '--shot', 'S06', '--step', 'keyframe', '--maker-model', 'mj-9', '--order', 'mj-ok').ok,
+      true,
+    );
+    assert.equal(
+      run(0, 'order', 'add', '--service', 'local', '--shot', 'S07', '--step', 'render', '--maker-model', 'local-py', '--order', 'loc-1').ok,
+      true,
+    );
+    assert.equal(
+      run(
+        0,
+        'order',
+        'add',
+        '--service',
+        'local-render',
+        '--shot',
+        'S07',
+        '--step',
+        'render',
+        '--version',
+        '2',
+        '--maker-model',
+        'local-py',
+        '--order',
+        'loc-2',
+      ).ok,
+      true,
+    );
+    assert.equal(
+      run(
+        0,
+        'order',
+        'add',
+        '--service',
+        'mivo',
+        '--shot',
+        'S06',
+        '--step',
+        'video',
+        '--input',
+        videoInput,
+        '--maker-model',
+        'minimax-h3',
+        '--video-model',
+        'minimax-h3',
+        '--capability',
+        'mivo.video.minimax-h3',
+        '--order',
+        'vid-ok',
+      ).ok,
+      true,
+    );
+  }
+});
+
+test('#1121 D18 边界：无套装旧夹具放行，已建账本缺套装/套装冲突损坏/撤权改口账本损坏一律拒收（含视频单）', t => {
+  // 1. 无套装且无 standing/ledger.jsonl：照原样放行（含开拍前 v1/receipts.jsonl 无 request_key 回执，不误报 UNKNOWN_RECEIPT_STATE）
+  {
+    const { dir, run, videoInput } = setupKitStandingFixture(t, {
+      channels: null,
+      bindCast: false,
+      recordStanding: false,
+      withVideoInput: true,
+    });
+    mkdirSync(join(dir, 'v1'), { recursive: true });
+    writeFileSync(join(dir, 'v1', 'receipts.jsonl'), `${JSON.stringify({ task_id: 'pre-img-01', accepted: true })}\n`, 'utf8');
+    assert.equal(
+      run(0, 'order', 'add', '--service', 'mivo', '--shot', 'S06', '--step', 'keyframe', '--maker-model', 'm', '--order', 'legacy-ok').ok,
+      true,
+    );
+    assert.equal(
+      run(
+        0,
+        'order',
+        'add',
+        '--service',
+        'mivo',
+        '--shot',
+        'S06',
+        '--step',
+        'video',
+        '--input',
+        videoInput,
+        '--maker-model',
+        'minimax-h3',
+        '--video-model',
+        'minimax-h3',
+        '--order',
+        'legacy-vid-ok',
+      ).ok,
+      true,
+    );
+  }
+
+  // 2. 已建 standing/ledger.jsonl 但未绑套装：出图单报 MISSING_KIT 拒收，视频单仍通过
+  {
+    const { run, ledger, videoInput } = setupKitStandingFixture(t, {
+      channels: null,
+      bindCast: false,
+      recordStanding: true,
+      withVideoInput: true,
+    });
+    const before = ledger();
+    assert.equal(
+      run(3, 'order', 'add', '--service', 'mivo', '--shot', 'S06', '--step', 'keyframe', '--maker-model', 'm', '--order', 'no-kit-img').code,
+      'MISSING_KIT',
+    );
+    assert.equal(ledger(), before);
+    assert.equal(
+      run(
+        0,
+        'order',
+        'add',
+        '--service',
+        'mivo',
+        '--shot',
+        'S06',
+        '--step',
+        'video',
+        '--input',
+        videoInput,
+        '--maker-model',
+        'minimax-h3',
+        '--video-model',
+        'minimax-h3',
+        '--order',
+        'no-kit-vid',
+      ).ok,
+      true,
+    );
+  }
+
+  // 3. 套装冲突（KIT_CONFLICT）与套装损坏（INVALID_KIT）均拒收不写账
+  {
+    const { run, ledger } = setupKitStandingFixture(t, {
+      channels: ['mivo-9'],
+      filmKit: { id: 'other-kit', model: 'midjourney', version: '9', channels: ['mj-web-9'] },
+      recordStanding: false,
+    });
+    const before = ledger();
+    assert.equal(
+      run(3, 'order', 'add', '--service', 'mivo', '--shot', 'S06', '--step', 'keyframe', '--maker-model', 'm', '--order', 'conflict-1').code,
+      'KIT_CONFLICT',
+    );
+    assert.equal(ledger(), before);
+  }
+  {
+    const { run, ledger } = setupKitStandingFixture(t, {
+      channels: null,
+      bindCast: false,
+      filmKit: { id: 'broken-kit', model: 'midjourney', version: '9', channels: [] },
+      recordStanding: false,
+    });
+    const before = ledger();
+    assert.equal(
+      run(3, 'order', 'add', '--service', 'mivo', '--shot', 'S06', '--step', 'keyframe', '--maker-model', 'm', '--order', 'invalid-kit-1').code,
+      'INVALID_KIT',
+    );
+    assert.equal(ledger(), before);
+  }
+
+  // 4. standing/ledger.jsonl 撤回：出图单、视频单、mj-web 单均拒收（mj-web 保持 EGRESS_DENIED）
+  {
+    const { run, ledger, videoInput } = setupKitStandingFixture(t, {
+      channels: ['mivo-9', 'mj-web-9'],
+      recordStanding: true,
+      withVideoInput: true,
+    });
+    run(0, 'standing', 'revoke', '--by', 'tester', '--quote', '撤回按片授权', '--message', 'msg-revoke-1');
+    const before = ledger();
+    assert.equal(
+      run(3, 'order', 'add', '--service', 'mivo', '--shot', 'S06', '--step', 'keyframe', '--maker-model', 'm', '--order', 'rev-img').code,
+      'STANDING_REVOKED',
+    );
+    assert.equal(
+      run(
+        3,
+        'order',
+        'add',
+        '--service',
+        'mivo',
+        '--shot',
+        'S06',
+        '--step',
+        'video',
+        '--input',
+        videoInput,
+        '--maker-model',
+        'minimax-h3',
+        '--video-model',
+        'minimax-h3',
+        '--order',
+        'rev-vid',
+      ).code,
+      'STANDING_REVOKED',
+    );
+    assert.equal(
+      run(3, 'order', 'add', '--service', 'mj-web', '--shot', 'S06', '--step', 'keyframe', '--maker-model', 'mj-9', '--order', 'rev-mj').code,
+      'EGRESS_DENIED',
+    );
+    assert.equal(ledger(), before);
+  }
+
+  // 5. 意图改口（用户改了）：出图单与视频单均以 STANDING_INTENT_CHANGED 拒收
+  {
+    const { run, ledger, videoInput } = setupKitStandingFixture(t, {
+      channels: ['mivo-9', 'mj-web-9'],
+      recordStanding: true,
+      withVideoInput: true,
+    });
+    run(
+      0,
+      'intent',
+      'answer',
+      '--id',
+      'auth-kit',
+      '--status',
+      '用户改了',
+      '--quote',
+      '先别继续推进',
+      '--message',
+      'msg-change-1',
+    );
+    const before = ledger();
+    assert.equal(
+      run(3, 'order', 'add', '--service', 'mivo', '--shot', 'S06', '--step', 'keyframe', '--maker-model', 'm', '--order', 'chg-img').code,
+      'STANDING_INTENT_CHANGED',
+    );
+    assert.equal(
+      run(
+        3,
+        'order',
+        'add',
+        '--service',
+        'mivo',
+        '--shot',
+        'S06',
+        '--step',
+        'video',
+        '--input',
+        videoInput,
+        '--maker-model',
+        'minimax-h3',
+        '--video-model',
+        'minimax-h3',
+        '--order',
+        'chg-vid',
+      ).code,
+      'STANDING_INTENT_CHANGED',
+    );
+    assert.equal(ledger(), before);
+  }
+
+  // 6. standing/ledger.jsonl 损坏（非法 JSON / 截断为空）：出图单与视频单均拒收不写账
+  for (const [label, corruptContent, expectedCode] of [
+    ['corrupt-json', '{broken\n', 'INVALID_STANDING'],
+    ['truncated-empty', '', 'MISSING_STANDING_RECORD'],
+  ]) {
+    const { dir, run, ledger, videoInput } = setupKitStandingFixture(t, {
+      channels: ['mivo-9', 'mj-web-9'],
+      recordStanding: true,
+      withVideoInput: true,
+    });
+    writeFileSync(join(dir, 'standing', 'ledger.jsonl'), corruptContent, 'utf8');
+    const before = ledger();
+    assert.equal(
+      run(3, 'order', 'add', '--service', 'mivo', '--shot', 'S06', '--step', 'keyframe', '--maker-model', 'm', '--order', `bad-img-${label}`).code,
+      expectedCode,
+      label,
+    );
+    assert.equal(
+      run(
+        3,
+        'order',
+        'add',
+        '--service',
+        'mivo',
+        '--shot',
+        'S06',
+        '--step',
+        'video',
+        '--input',
+        videoInput,
+        '--maker-model',
+        'minimax-h3',
+        '--video-model',
+        'minimax-h3',
+        '--order',
+        `bad-vid-${label}`,
+      ).code,
+      expectedCode,
+      label,
+    );
+    assert.equal(ledger(), before, label);
   }
 });

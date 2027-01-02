@@ -20,7 +20,7 @@ import { authorAllowed, countGhCalls, ghAuthors, ghLogin, ghRunner, githubOwner,
 import { DEFAULT_OWNER, INSTALLATION_OWNERS } from './lib/app-token.mjs';
 import { capture, openPullsByRepo } from './replay-capture.mjs';
 import { selectCharter, toCharter } from './charter.mjs';
-import { EVENT_MARK_RE } from './event.mjs';
+import { EVENT_MARK_RE, validExternal } from './event.mjs';
 import { deviceAliasForId, deviceIdForAlias, extractChildDeviceAlias, isLeadSessionRef, isRawAddress, isSafeChildSessionValue, lookupRemoteChildSession, parseChildSessionRef } from './lib/session-ref.mjs';
 import { selectChildEvents, lastProgressAt, waitingDraft, DEADLINES, videoWaiting, parallelSlotState, currentMergeRequest, isMivoAutoQueued, isParked, mergeRoute, reconcile, requiresReviewThreadResolution, selectStage, toFacts, toReport } from './lib/reconcile-rules.mjs';
 import * as batch from './batch.mjs';
@@ -138,6 +138,10 @@ function withPendingChecks(data, readState, online) {
       pr.failed_checks = state.failed;
       pr.last_check_completed_at = state.lastCompletedAt;
     } catch (error) {
+      if (pr.repo.toLowerCase() !== parseIssueRef(pr.task_ref).repo.toLowerCase()) {
+        data.children.find(c => c.ref === pr.task_ref).pr_problem = '跨仓检查或版本读取失败';
+        continue;
+      }
       if (online) throw error;
       pr.pending_checks = false;
       pr.failed_checks = false;
@@ -247,26 +251,59 @@ export function readUnresolvedReviewThreads(gh, repo, number) {
 }
 
 /** 现读一个总 issue（或独立 issue）→ 事实。 */
+// 核实修复仍在目标分支，且同名失败在合入提交上已消失。
+export function externalRecovery(gh, wait, pr, readRuns) {
+  const unknown = { state: 'unknown' };
+  if (!validExternal(wait) || !pr || wait.pr !== pr.number || pr.head !== wait.head ||
+      wait.external.repo.toLowerCase() !== pr.repo?.toLowerCase() || wait.external.base !== pr.base) return unknown;
+  const { repo, base, fix, replacement, checks } = wait.external;
+  const read = suffix => gh(['api', 'repos/' + repo + '/' + suffix]);
+  const pull = number => {
+    const item = read('pulls/' + number);
+    if (item.number !== number || item.base?.ref !== base || item.base.repo?.full_name?.toLowerCase() !== repo.toLowerCase()) return null;
+    return item;
+  };
+  let item = pull(fix);
+  if (item?.state === 'closed' && item.merged_at === null && replacement) item = pull(replacement);
+  if (item?.state === 'open') return { state: 'waiting' };
+  const sha = item?.merge_commit_sha;
+  if (item?.state !== 'closed' || !Number.isFinite(Date.parse(item.merged_at)) || !/^[a-f0-9]{40}$/i.test(sha)) return unknown;
+  const relation = read('compare/' + encodeURIComponent(base) + '...' + sha);
+  if (!['behind','identical'].includes(relation?.status) || relation.merge_base_commit?.sha !== sha) return unknown;
+  const runs = readRuns('repos/' + repo + '/commits/' + sha + '/check-runs?per_page=100');
+  if (!Array.isArray(runs?.check_runs) || runs.total_count !== runs.check_runs.length) return unknown;
+  const matched = checks.map(name => runs.check_runs.filter(r => r.name === name && r.head_sha === sha));
+  if (matched.some(rows => rows.length !== 1)) return unknown;
+  const verified = matched.flat();
+  if (verified.some(r => r.status !== 'completed' || r.conclusion !== 'success')) return {state:'waiting'};
+  if (verified.some(r => !Number.isFinite(Date.parse(r.completed_at)))) return unknown;
+  const time = Math.max(...[item.merged_at,wait.at,...verified.map(r=>r.completed_at)].map(Date.parse));
+  return Number.isFinite(time) ? { state:'resolved', sha, at:new Date(time).toISOString() } : unknown;
+}
+
 export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
-  let onlineGhError = null;
+  const onlineErrors = new Set();
   const activeGh = online
     ? Object.assign((args) => {
       try {
         return gh(args);
       } catch (error) {
-        if (!onlineGhError) onlineGhError = error;
+        onlineErrors.add(error);
         throw error;
       }
     }, { owner: gh.owner, __login: gh.__login })
     : gh;
   const checksByHead = new Map();
   const readCheckRuns = online?.checkRuns ?? ((endpoint) => {
-    if (!checksByHead.has(endpoint)) checksByHead.set(endpoint, activeGh(['api', endpoint]));
+    if (!checksByHead.has(endpoint)) checksByHead.set(endpoint, gh(['api', endpoint]));
     return checksByHead.get(endpoint);
   });
+  const checkedRuns = new Map();
   const readCheckState = (endpoint, pr) => {
-    const state = checkRunsState(readCheckRuns(endpoint), pr.head_sha);
+    const runs = readCheckRuns(endpoint);
+    const state = checkRunsState(runs, pr.head_sha);
     const key = `${pr.repo}#${pr.number}@${pr.head_sha}`;
+    checkedRuns.set(key, runs);
     const previous = online?.previous?.[key];
     const review = state.review;
     if (review) {
@@ -277,34 +314,61 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
     // 列表接口不保证返回 mergeable，详情接口可能暂时为 null。
     const path = `repos/${pr.repo}/pulls/${pr.number}`;
     const detail = details.get(path) ?? activeGh(['api', path]);
+    if (pr.repo.toLowerCase() !== parseIssueRef(pr.task_ref).repo.toLowerCase() &&
+        (!Array.isArray(runs?.check_runs) || runs.total_count !== runs.check_runs.length ||
+         runs.check_runs.some(run => run.head_sha !== pr.head_sha))) throw new Error('当前提交检查不完整');
+    if (pr.draft) {
+      pr.draft_green = detail?.head?.sha === pr.head_sha && detail.base?.ref === pr.base &&
+        detail.mergeable === true && !state.pending && !state.failed && Array.isArray(runs?.check_runs)
+        && runs.check_runs.every(r => r.head_sha === pr.head_sha)
+        && checksGreen(gh, pr.repo, pr.head_sha, () => runs);
+    }
     if (detail?.head?.sha === pr.head_sha && detail.base?.ref === pr.base &&
         (detail.mergeable === false || detail.mergeable === 'CONFLICTING' || detail.mergeable_state === 'dirty')) {
       pr.conflict_since = previous?.conflict_since ?? now;
     }
-    if (online?.observations && (review || pr.conflict_since)) {
+    if (online?.observations && (pr.draft || review || pr.conflict_since)) {
       online.observations[key] = { review_id: review?.id ?? null, review_since: pr.review_since, conflict_since: pr.conflict_since };
+    }
+    if (pr.draft && online?.observations) {
+      // 同一 PR 可能通过新提交解冲突。只沿用该 PR 上一轮的观察，不跨仓或跨替换单。
+      const prefix = pr.repo + '#' + pr.number + '@';
+      const last = previous ?? Object.entries(online.previous ?? {}).find(([id]) => id.startsWith(prefix))?.[1];
+      const current = online.observations[key];
+      current.pending = state.pending;
+      // GitHub 计算可合并性期间保留待核变化；未知不等于失败或解除。
+      const deferred = last?.conflict_since ? 'conflict' : last?.deferred ?? (last?.pending ? 'ci' : null);
+      if (!pr.conflict_since && !state.pending && detail?.mergeable === true && detail.head?.sha === pr.head_sha) {
+        if (deferred) {
+          current.change = deferred;
+          current.changed_at = now;
+        } else if (previous?.change) {
+          current.change = previous.change;
+          current.changed_at = previous.changed_at;
+        }
+        if (current.change) Object.assign(pr, { change: current.change, changed_at: current.changed_at });
+      } else if (!pr.conflict_since) {
+        current.deferred = deferred;
+        if (previous?.change && !state.pending) {
+          current.change = previous.change;
+          current.changed_at = previous.changed_at;
+        }
+      }
     }
     return state;
   };
   // 录制时已经逐个读取过详情的 PR 与时间线，复用同一份快照。
   const details = new Map();
-  const timelines = new Map();
+
   const captureGh = Object.assign(args => {
     const result = activeGh(args);
     if (args[0] === 'api' && /\/pulls\/\d+$/.test(args[1])) details.set(args[1], result);
-    if (args[0] === 'api' && /\/issues\/\d+\/timeline\?/.test(args[1]) && Array.isArray(result)) {
-      const basePath = args[1].split('?')[0];
-      let pages = timelines.get(basePath);
-      if (!pages) {
-        pages = new Map();
-        timelines.set(basePath, pages);
-      }
-      if (!pages.has(args[1])) pages.set(args[1], result);
-    }
     return result;
   }, { owner: activeGh.owner, __login: activeGh.__login });
-  const captured = capture({ gh: captureGh, rootRef, light: true, now, online });
-  if (onlineGhError) throw onlineGhError;
+  const captured = capture({ gh: captureGh, rootRef, light: true, now,
+    online: online && { ...online, onExternalFailure: error => onlineErrors.delete(error) },
+  });
+  if (onlineErrors.size) throw onlineErrors.values().next().value;
   const data = withPendingChecks(captured, readCheckState, Boolean(online));
   // 独立 issue 无 sub_issues 时 capture() 把评论放在 children[0].comments、root.comments 留空；
   // 复用同一份评论供 toFacts 解析章程与笔记，不新增 API 调用。
@@ -343,6 +407,27 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
   let earlyStatus;
   for (const child of facts.children) {
     const { repo, number: issueNumber } = parseIssueRef(child.ref);
+    if (child.pr_problem) continue;
+    if (!child.pr && !data.prs.some(p => p.task_ref === child.ref) && child.events.some(e => e.pr) && pullDeclaration(data.children.find(c=>c.ref === child.ref)?.body).pr_repo) {
+      child.pr_problem = '已登记 PR 但时间线缺少关联';
+      continue;
+    }
+    const wait = child.events?.findLast(e => e.type === 'waiting');
+    if (wait?.external && !child.closed && !child.pr?.merged && child.pr?.head === wait.head) {
+      try {
+        const assigned = child.events.findLast(e => ['dispatch','withdraw'].includes(e.type));
+        child.recovery = !assigned || assigned.type === 'withdraw' || Date.parse(assigned.at) > Date.parse(wait.at)
+          ? { state: 'unknown' } : externalRecovery(gh, wait, child.pr, readCheckRuns);
+        if (child.recovery.state === 'resolved') {
+          const pr = child.pr;
+          const list = checkedRuns.get(pr.repo + '#' + pr.number + '@' + pr.head)?.check_runs ?? [];
+          child.recovery.progress = list.some(run => run.head_sha === pr.head && wait.external.checks.includes(run.name)
+            && Date.parse(run.started_at ?? run.completed_at) > Date.parse(child.recovery.at));
+        }
+      } catch {
+        child.recovery = { state: 'unknown' };
+      }
+    }
     const stage = selectStage(child, facts.root, facts.charter);
     const direct = facts.charter?.mode === 'direct' && facts.root?.toLowerCase() === child.ref?.toLowerCase();
     const assigned = child.events?.findLast(e => ['dispatch', 'withdraw'].includes(e.type));
@@ -495,37 +580,10 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
         if (!child.pr.draft && requiresReviewThreadResolution(prRepo)) {
           const res = readUnresolvedReviewThreads(gh, prRepo, child.pr.number);
           child.pr.unresolved_review_threads = res.ok ? res.count : null;
-        }
-      } else if (!child.pr) {
-        const rawChild = data.children.find((entry) => entry.ref === child.ref);
-        const firstLine = typeof rawChild?.body === 'string' && rawChild.body !== '[REDACTED]'
-          ? rawChild.body.split(/\r?\n/, 1)[0]
-          : null;
-        const declaredRepo = firstLine ? pullDeclaration(firstLine).pr_repo : null;
-        if (declaredRepo && requiresReviewThreadResolution(declaredRepo)) {
-          const pages = timelines.get(`repos/${repo}/issues/${issueNumber}/timeline`);
-          const timeline = pages ? [...pages.values()].flat() : [];
-          const targetSuffix = `/${declaredRepo.toLowerCase()}`;
-          const candidates = new Map();
-          for (const event of timeline) {
-            const src = event?.source?.issue;
-            if (event?.event !== 'cross-referenced' || !src?.pull_request) continue;
-            if (src.state !== 'open') continue;
-            if (!String(src.repository_url ?? '').toLowerCase().endsWith(targetSuffix)) continue;
-            if (!taskRefsInBody(src.body).some((r) => r.toLowerCase() === child.ref.toLowerCase())) continue;
-            candidates.set(src.number, src);
-          }
-          const recordedPr = child.events?.findLast((e) => Number.isInteger(e.pr) && e.pr > 0)?.pr ?? null;
-          const targetPr = recordedPr !== null
-            ? candidates.get(recordedPr)
-            : [...candidates.values()].filter((src) => src.draft === false).sort((a, b) => a.number - b.number).at(-1);
-          if (targetPr && targetPr.draft === false) {
-            const res = readUnresolvedReviewThreads(gh, declaredRepo, targetPr.number);
-            if (!res.ok) {
-              child.upstream_pr = { repo: declaredRepo, number: targetPr.number, draft: false, head: null, unresolved_review_threads: null };
-            } else if (res.state !== 'CLOSED' && res.state !== 'MERGED' && res.isDraft !== true) {
-              child.upstream_pr = { repo: declaredRepo, number: targetPr.number, draft: false, head: res.head, unresolved_review_threads: res.count };
-            }
+          if (prRepo.toLowerCase() !== repo.toLowerCase() && (!res.ok || res.head !== child.pr.head ||
+              res.state !== 'OPEN' || res.isDraft !== false)) {
+            child.pr_problem = '跨仓评审或版本待核';
+            continue;
           }
         }
       }
@@ -534,20 +592,22 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
     const { pr } = child;
     // 现读以 GitHub 的 PR head 为准，提交时间线可能含时间晚于本轮的提交。
     pr.head = data.prs.find((p) => p.task_ref === child.ref && p.number === pr.number)?.head_sha ?? null;
-    const route = mergeRoute(repo);
+    const pullRepo = pr.repo ?? repo;
+    const route = mergeRoute(pullRepo);
+    if (!route && pullRepo.toLowerCase() !== repo.toLowerCase()) continue;
     const hasMergeRequest = route === 'partner' && Boolean(currentMergeRequest(child, pr));
     if (stage.stage !== 'merge_ready' && !hasMergeRequest) continue;
     try {
-      const live = online?.openPull(repo, pr.number) ?? activeGh(['api', `repos/${repo}/pulls/${pr.number}`]);
+      const live = details.get('repos/' + pullRepo + '/pulls/' + pr.number) ?? online?.openPull(pullRepo, pr.number) ?? activeGh(['api', `repos/${pullRepo}/pulls/${pr.number}`]);
       if (live.state !== 'open' || live.draft || live.head?.sha !== pr.head || live.base?.ref !== pr.base) {
         pr.merge_blockers = ['本轮读取期间 PR 状态变化'];
         continue;
       }
       const task = readIssue(activeGh, repo, issueNumber);
-      pr.merge_blockers = batch.mergeDependencyBlockers({ gh: memoGh, repo, number: pr.number, body: live.body, taskRef: child.ref, taskBody: task.body, cache: dependencyCache });
+      pr.merge_blockers = batch.mergeDependencyBlockers({ gh: memoGh, repo: pullRepo, number: pr.number, body: live.body, taskRef: child.ref, taskBody: task.body, cache: dependencyCache });
       if (route === 'partner') {
         pr.auto_queued = Boolean(pr.label_at) && isMivoAutoQueued({
-          repo, number: pr.number, base: pr.base, body: live.body, author: live.user?.login,
+          repo: pullRepo, number: pr.number, base: pr.base, body: live.body, author: live.user?.login,
         });
       }
       const latestSelfCheck = direct
@@ -561,15 +621,20 @@ export function readFacts({ gh, rootRef, now = nowIso(), online = null }) {
         ? latestSelfCheck : null;
       if ((direct || route === 'self')
         && !pr.merge_blockers.length && pr.head && (direct ? Boolean(selfCheck) : stage.pass?.head === pr.head)) {
-        pr.checks_green = checksGreen(activeGh, repo, pr.head, readCheckRuns);
+        pr.checks_green = checksGreen(activeGh, pullRepo, pr.head, readCheckRuns);
       }
     } catch (error) {
       const syntaxError = error instanceof PlanError || (error instanceof batch.BatchError && /合并顺序/.test(error.message));
+      if (pullRepo.toLowerCase() !== repo.toLowerCase()) {
+        child.pr_problem = '跨仓合入条件读取失败';
+        onlineErrors.delete(error);
+        continue;
+      }
       if (online && !syntaxError) throw error;
       pr.merge_blockers = [`无法确认合并条件：${error.message}`];
     }
   }
-  if (onlineGhError) throw onlineGhError;
+  if (onlineErrors.size) throw onlineErrors.values().next().value;
   return facts;
 }
 
@@ -754,7 +819,7 @@ export function reconcileSearch({ gh, login, installationOwner, now, selfDevice 
       const localLead = shouldReadRootOnThisDevice(charter, { selfDevice, reconcileDevices });
       const buildOnly = !localLead && !fromClosedCharterSearch && charter.mode === 'direct'
         && charter.acceptor_session?.startsWith(selfDevice + '::')
-        && selectChildEvents(comments, ref, authors).some(event => event.type === 'blocked');
+        && selectChildEvents(comments, ref, authors).some(event => (event.type === 'blocked' || event.external));
       if (!localLead && !buildOnly) {
         const leadSession = String(charter?.lead_session ?? '');
         const leadDevice = leadSession.includes('::') ? leadSession.split('::')[0] : null;
@@ -1055,10 +1120,10 @@ export function prWatch(run, facts) {
     !child.events?.some(e => e.type === 'ask_lead' && Date.parse(e.at) > settledAt);
   const expected = c => {
     const child = facts.children.find(f => f.ref === c.ref);
-    if (child?.deps?.ready === false && child.pr && !waitingDraft(child, c.stage)) return false;
-    if (!child || handedOff(c, child) || videoWaiting(child) || c.ui_confirm || child.pr?.pending_checks ||
+    if (child?.deps?.ready === false && child.pr && (!waitingDraft(child, c.stage) || child.events?.some(e => e.type === 'verdict_pass'))) return false;
+    if (!child || child.pr_problem || child.recovery || handedOff(c, child) || videoWaiting(child) || c.ui_confirm || child.pr?.pending_checks ||
         c.merge_blockers?.length || child.pr?.merge_blockers?.length) return false;
-    const route = mergeRoute(c.ref.split('#')[0]);
+    const route = mergeRoute(child.pr?.repo ?? c.ref.split('#')[0]);
     // 合作仓直派的正文可能仍指向旧提交，以当前版本的交接事件为准。
     const queuedForMerge = route === 'partner'
       ? Boolean(currentMergeRequest(child, child.pr)) || (!direct && c.stage === 'merge_ready' && child.pr?.auto_queued === true)
@@ -1078,7 +1143,7 @@ export function prWatch(run, facts) {
     const verdict = events.filter(e => e.type === 'verdict_pass').at(-1);
     return !(facts.charter?.conflict?.same_file !== 'parallel' && c.stage === 'accepted_draft' && verdict?.note?.startsWith('暂缓转正式：'));
   };
-  const pulls = rows => rows.filter(c => c.pr).map(c => ({ repo: c.ref.split("#")[0], number: c.pr }));
+  const pulls = rows => rows.filter(c => c.pr).map(c => ({ repo: facts.children.find(f => f.ref === c.ref)?.pr?.repo ?? c.ref.split("#")[0], number: c.pr }));
   const progress = c => {
     const reviews = facts.children.find(f => f.ref === c.ref)?.pr?.reviews ?? [];
     return [c.ref, c.stage, c.pr && `未合 PR #${c.pr}，审查记录 ${reviews.length} 条，先查未解决线程`].filter(Boolean).join(' ');

@@ -34,6 +34,7 @@ export async function run(argv, ctx = {}) {
       `  attempts_per_shot=${res.attempts_per_shot}`,
       `  credits_per_sec=${creditsDisplay}`,
       `  escapes=${res.escapes}`,
+      ...res.quarantined.map(row => '  QUARANTINED ' + row.order_id),
       `  user_touches=${res.user_touches}`,
     ];
     process.stdout.write(`${lines.join('\n')}\n`);

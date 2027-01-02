@@ -355,3 +355,33 @@ print(json.dumps({"counts": counts, "total": len(sent)}))
   assert.equal(doneFacts.children[0].deps.ready, true);
   assert.deepEqual(reconcile(doneFacts).due, []);
 });
+
+import { externalRecovery } from '../scripts/reconcile.mjs';
+
+test('关闭未合先核替代提交、分支与同名检查，缺证据交复判，失败继续等', () => {
+  const pr = {repo,base:'main',head:sha(1),number:5};
+  const external = {repo,base:'main',fix:7,replacement:8,checks:['devices','summary'],owner:'dispatch'};
+  const wait = {pr:5,head:pr.head,at:time(1),external};
+  const original = {number:7,base:{repo:{full_name:repo},ref:'main'},state:'closed',merged_at:null};
+  const replacement = {...original,number:8,merged_at:time(2),merge_commit_sha:sha(2)};
+  const relation = {status:'behind',merge_base_commit:{sha:sha(2)}};
+  const runs = external.checks.map(name=>({name,status:'completed',head_sha:sha(2),conclusion:'success',completed_at:time(3)}));
+  const gh = ([method,path]) => {
+    assert.equal(method,'api');
+    assert.ok(path.startsWith('repos/'+repo+'/'));
+    return path.endsWith('/7') ? original : path.endsWith('/8') ? replacement : relation;
+  };
+  const state = () => externalRecovery(gh,wait,pr,()=>({total_count:2,check_runs:runs})).state;
+  assert.equal(state(),'resolved');
+  runs[0].conclusion='failure';
+  assert.equal(state(),'waiting');
+  runs[0].head_sha=sha(3);
+  assert.equal(state(),'unknown');
+  runs[0].head_sha=sha(2);
+  relation.status='diverged';
+  assert.equal(state(),'unknown');
+  delete external.replacement;
+  assert.equal(state(),'unknown');
+  original.state='open';
+  assert.equal(state(),'waiting');
+});
