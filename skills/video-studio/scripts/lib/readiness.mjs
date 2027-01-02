@@ -19,7 +19,7 @@ import {
   verifyApprovalFile,
   verifyGate,
 } from './approvals.mjs';
-import { WORKERS_FILE } from './dispatch.mjs';
+import { WORKERS_FILE, normalizeSessionRef } from './dispatch.mjs';
 import { loadBible } from './contract.mjs';
 import {
   LIKENESS_MIN_DEFECT_ITEMS,
@@ -604,18 +604,31 @@ function summarizeCanaryForSuite({
 
   const unifiedObservations = [];
 
-  // 来源 1：资料库 canary-health.json 的带会话观测
+  // 来源 1：资料库 canary-health.json 的带会话观测（严格沿用 exam.mjs:dedupeCanaryObservations 的会话有效性与 key 去重判据）
   const suiteHealthItems = healthData?.suites?.[suite]?.items;
   if (suiteHealthItems && typeof suiteHealthItems === 'object') {
     for (const [itemId, itemEntry] of Object.entries(suiteHealthItems)) {
       if (!itemEntry || !Array.isArray(itemEntry.observations)) continue;
+      const seenHealthKeys = new Set();
       for (const obs of itemEntry.observations) {
-        if (!obs || (obs.outcome !== 'caught' && obs.outcome !== 'missed')) continue;
+        if (!obs || typeof obs !== 'object') continue;
+        if (obs.outcome !== 'caught' && obs.outcome !== 'missed') continue;
+        const sid = normalizeSessionRef(obs.session_id);
+        if (!sid) continue;
+        const packId = typeof obs.pack_id === 'string' && obs.pack_id.trim() ? obs.pack_id.trim() : null;
+        const healthKey =
+          typeof obs.key === 'string' && obs.key.trim()
+            ? obs.key.trim()
+            : packId
+              ? `${sid}::${packId}`
+              : sid;
+        if (seenHealthKeys.has(healthKey)) continue;
+        seenHealthKeys.add(healthKey);
         unifiedObservations.push({
           item_id: itemId,
           route: typeof obs.route === 'string' && obs.route.trim() ? obs.route.trim() : null,
-          pack_id: typeof obs.pack_id === 'string' && obs.pack_id.trim() ? obs.pack_id.trim() : null,
-          session_id: typeof obs.session_id === 'string' && obs.session_id.trim() ? obs.session_id.trim() : null,
+          pack_id: packId,
+          session_id: sid,
           outcome: obs.outcome,
           source: 'canary_health',
         });
@@ -659,7 +672,13 @@ function summarizeCanaryForSuite({
   let extraCaught = 0;
   let extraMissed = 0;
 
-  for (const obs of unifiedObservations) {
+  // 带题号记录始终优先于无题号记录处理，保证同 route+pack_id 跨来源/同文件任意顺序去重一致
+  const orderedObservations = [
+    ...unifiedObservations.filter((o) => Boolean(o.item_id)),
+    ...unifiedObservations.filter((o) => !o.item_id),
+  ];
+
+  for (const obs of orderedObservations) {
     const routeKey = expectedRouteSet.size > 0 ? resolveTrialRouteKey(obs, expectedRoutes) : (obs.route || '');
     if (expectedRouteSet.size > 0 && (!routeKey || !expectedRouteSet.has(routeKey))) {
       offRouteIgnored += 1;

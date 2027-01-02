@@ -1134,3 +1134,152 @@ test('跨来源防穿透回归：资料库与片内 vision-records 错路由对�
     }
   }
 });
+
+test('顺序无关去重与会话有效性回归：匿名对照题先于具名对照题不重复计数，资料库缺 session_id 观测不计命中', (t) => {
+  // 1) 同 route + pack_id，一条缺 canary_item、另一条带 canary_item：无论匿名记录在前还是在后，9 包 8 命中都保持 8/9=88.89%
+  for (const order of ['anonymous_first', 'named_first']) {
+    const fx = buildCapabilityFixture(t, { likenessDefectCount: 10, programTrusted: true, motionTrusted: true });
+    const planOut = JSON.parse(runVs(['plan', '--film', fx.filmDir, '--json'], fx.env).stdout);
+    for (const shotId of planOut.sample_shots) {
+      writeJson(join(fx.filmDir, 'qc', shotId, 'v1', 'report.json'), { kind: 'keyframe', verdict: 'pass' });
+      writeJson(join(fx.filmDir, 'qc', shotId, 'v2', 'report.json'), { kind: 'video', verdict: 'pass' });
+    }
+    const carryoverPath = join(fx.root, `carryover-${order}.json`);
+    writeJson(carryoverPath, {
+      schema: 1,
+      film_json_sha256: fx.filmJsonSha,
+      drills: {
+        adopt_character_ref: { status: 'passed', g0_verified: true, egress_verified: true },
+        single_shot_upgrade: { status: 'passed', g0_verified: true, egress_verified: true },
+      },
+    });
+    const anonRow = {
+      category: 'hands',
+      route: 'video-qc-b',
+      pack_id: 'hp-1',
+      valid: true,
+      canary: 'caught',
+      model_readback: MODEL_QC_B,
+    };
+    const namedRow = {
+      category: 'hands',
+      route: 'video-qc-b',
+      pack_id: 'hp-1',
+      valid: true,
+      canary: 'caught',
+      canary_item: 'hands-01',
+      model_readback: MODEL_QC_B,
+    };
+    const rows = order === 'anonymous_first' ? [anonRow, namedRow] : [namedRow, anonRow];
+    for (let i = 2; i <= 9; i += 1) {
+      rows.push({
+        category: 'hands',
+        route: 'video-qc-b',
+        pack_id: `hp-${i}`,
+        valid: true,
+        canary: i <= 8 ? 'caught' : 'missed',
+        canary_item: 'hands-01',
+        model_readback: MODEL_QC_B,
+      });
+    }
+    for (let i = 1; i <= 5; i += 1) {
+      rows.push({
+        category: 'likeness',
+        route: 'video-qc-b',
+        pack_id: `lp-${i}`,
+        valid: true,
+        canary: 'caught',
+        canary_item: 'L01',
+        model_readback: MODEL_QC_B,
+      });
+      rows.push({ category: 'motion', route: 'program', pack_id: `mp-${i}`, valid: true });
+      rows.push({ category: 'program', route: 'program', pack_id: `pp-${i}`, valid: true });
+    }
+    const trialsPath = join(fx.root, `trials-${order}.jsonl`);
+    writeJsonl(trialsPath, rows);
+
+    const res = runVs(
+      ['ready', '--film', fx.filmDir, '--gate', 'g0', '--trials', trialsPath, '--carryover-report', carryoverPath, '--json'],
+      fx.env,
+    );
+    assert.equal(res.status, 0, `${order}: ${res.stdout}${res.stderr}`);
+    const out = JSON.parse(res.stdout);
+    assert.equal(out.capability_ready, false, `${order}: 不得因顺序重复计数变 ready`);
+    assert.equal(out.capability.categories.hands.canary.total_shown, 9, `${order}: total_shown 应为 9`);
+    assert.equal(out.capability.categories.hands.canary.total_caught, 8, `${order}: total_caught 应为 8`);
+    assert.equal(out.capability.categories.hands.canary.hit_rate, 0.8889, `${order}: hit_rate 应为 0.8889`);
+    assert.equal(out.capability.categories.hands.canary.duplicate_skipped, 1, `${order}: 应跳过 1 条重复观测`);
+    assert.ok(out.risks.some((r) => r.category === 'hands' && r.code === 'CANARY_HIT_RATE_LOW'));
+  }
+
+  // 2) 资料库 canary-health.json 中缺 session_id（或空串）的观测必须被跳过，不能绕过 CANARY_EVIDENCE_MISSING
+  {
+    const fx = buildCapabilityFixture(t, { likenessDefectCount: 10, programTrusted: true, motionTrusted: true });
+    const planOut = JSON.parse(runVs(['plan', '--film', fx.filmDir, '--json'], fx.env).stdout);
+    for (const shotId of planOut.sample_shots) {
+      writeJson(join(fx.filmDir, 'qc', shotId, 'v1', 'report.json'), { kind: 'keyframe', verdict: 'pass' });
+      writeJson(join(fx.filmDir, 'qc', shotId, 'v2', 'report.json'), { kind: 'video', verdict: 'pass' });
+    }
+    const carryoverPath = join(fx.root, 'carryover-nosess.json');
+    writeJson(carryoverPath, {
+      schema: 1,
+      film_json_sha256: fx.filmJsonSha,
+      drills: {
+        adopt_character_ref: { status: 'passed', g0_verified: true, egress_verified: true },
+        single_shot_upgrade: { status: 'passed', g0_verified: true, egress_verified: true },
+      },
+    });
+    const trialsPath = join(fx.root, 'trials-nosess.jsonl');
+    const rows = [];
+    for (let i = 1; i <= 5; i += 1) {
+      rows.push({ category: 'hands', route: 'video-qc-b', pack_id: `hn-${i}`, valid: true, model_readback: MODEL_QC_B });
+      rows.push({
+        category: 'likeness',
+        route: 'video-qc-b',
+        pack_id: `ln-${i}`,
+        valid: true,
+        canary: 'caught',
+        canary_item: 'L01',
+        model_readback: MODEL_QC_B,
+      });
+      rows.push({ category: 'motion', route: 'program', pack_id: `mn-${i}`, valid: true });
+      rows.push({ category: 'program', route: 'program', pack_id: `pn-${i}`, valid: true });
+    }
+    writeJsonl(trialsPath, rows);
+
+    // 直接写入一条带 route 和 pack_id 但无 session_id 的 canary-health.json 观测
+    writeJson(join(fx.libDir, 'data', 'canary-health.json'), {
+      schema: 1,
+      updated_at: '2027-01-01T00:00:00.000Z',
+      suites: {
+        hands: {
+          items: {
+            'hands-01': {
+              status: 'active',
+              observations: [
+                {
+                  key: 'no-session::p1',
+                  pack_id: 'no-session-p1',
+                  route: 'video-qc-b',
+                  outcome: 'caught',
+                  recorded_at: '2027-01-01T00:00:00.000Z',
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+
+    const res = runVs(
+      ['ready', '--film', fx.filmDir, '--gate', 'g0', '--trials', trialsPath, '--carryover-report', carryoverPath, '--json'],
+      fx.env,
+    );
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    const out = JSON.parse(res.stdout);
+    assert.equal(out.capability_ready, false);
+    assert.equal(out.capability.categories.hands.canary.total_shown, 0);
+    assert.equal(out.capability.categories.hands.canary.hit_rate, null);
+    assert.ok(out.risks.some((r) => r.category === 'hands' && r.code === 'CANARY_EVIDENCE_MISSING'));
+  }
+});
