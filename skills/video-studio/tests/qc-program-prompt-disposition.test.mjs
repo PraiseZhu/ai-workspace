@@ -956,3 +956,50 @@ test('辅助校验：extractProgramPrompts 对未解看图题与独立可疑帧�
     ['event:10-12', 'suspicious:2', 'suspicious:20-21', 'uncalibrated:grain', 'vision_question:ref_stats'],
   );
 });
+
+test('SC4: 真缺陷导致 fail 后仍能查出其余待处置项；同位置新尝试通过会关闭旧提醒', (t) => {
+  if (skipIfCiMissingFfmpeg(t)) return;
+  const ctx = setupProgramPromptEnv({
+    kind: 'video',
+    program: { defects: [{ type: 'event', frames: [4, 4] }, { type: 'event', frames: [15, 16] }] },
+  });
+  const { filmDir, env, libDir } = ctx.e;
+  const cli = (...args) => {
+    const res = runVs(['qc', ...args, '--film', filmDir, '--shot', 'S07', '--json'], env);
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    return JSON.parse(res.stdout);
+  };
+  const reminders = () => listNextSteps(filmDir).filter(s => s.step === '处置程序提示');
+  try {
+    const first = ctx.recordAllRoutes();
+    cli('dispose', '--attempt', '1', '--prompt', 'event:4', '--disposition', '真缺陷',
+      '--frames', '4', '--session', DIRECTOR_SESSION, '--reason', '第 4 帧异常');
+    const failed = cli('report', '--attempt', '1');
+    assert.equal(failed.result, 'fail');
+    assert.ok(failed.needs_human.includes('program'));
+    assert.equal(reminders().length, 1);
+    const overdue = () => cli('prompts', '--overdue', '--at', first.program_prompts.due_at);
+    assert.deepEqual(overdue().items.map(i => i.prompt_id), ['event:15-16']);
+
+    const dir = join(filmDir, 'qc', 'S07', 'v2');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'program.json'), JSON.stringify({
+      ...readJson(ctx.programPath), attempt: 2, auto_pass: true, pass: true, defects: [],
+    }));
+    cli('pack', '--attempt', '2', '--kind', 'video', '--video', join(filmDir, ctx.videoRel));
+    const key = readJson(keyPath(libDir, 'synth-film', 'S07', 2));
+    const answer = join(ctx.e.root, 'v2-answer.json');
+    writeFileSync(answer, JSON.stringify(perfectVision(key)));
+    for (const route of key.required_routes || ['video-qc']) {
+      cli('record', '--attempt', '2', '--vision', answer, '--verifier-model',
+        route === 'video-qc-b' ? VERIFIER_B : VERIFIER, '--route', route);
+    }
+    assert.equal(cli('report', '--attempt', '2').result, 'pass');
+    assert.equal(overdue().pending_count, 0);
+    assert.deepEqual(reminders(), []);
+    cli('report', '--attempt', '1');
+    assert.deepEqual(reminders(), [], '迟到的旧报告不得重开提醒');
+  } finally {
+    ctx.e.cleanup();
+  }
+});

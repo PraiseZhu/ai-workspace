@@ -3652,6 +3652,7 @@ export function synthesizeReport({
     const json = JSON.stringify(data, null, 2) + '\n';
     if (!voided) {
       writeFileSync(reportPath, json, 'utf8');
+      reconcileProgramReminders(dir, film, data);
       return { path: reportPath, report: data };
     }
     // 独占本包，避免重复作废覆盖报告。待人工确认或报告写入失败时释放名额。
@@ -3672,6 +3673,7 @@ export function synthesizeReport({
       if (!finalized) rmSync(marker, { force: true });
       rmSync(tmp, { force: true });
     }
+    reconcileProgramReminders(dir, film, data);
     return { path: reportPath, report: data };
   };
 
@@ -5472,6 +5474,74 @@ function programPromptNextStepVersion(shotId, attempt, packId) {
   return `qc-${shotId}-v${Number(attempt)}-${packId}`;
 }
 
+function* programReports(qcRoot, sid, attempt) {
+  const shotQcDir = join(qcRoot, sid);
+  if (!existsSync(shotQcDir)) return;
+  const stDir = lstatSync(shotQcDir);
+  if (stDir.isSymbolicLink() || !stDir.isDirectory()) return;
+
+  const attemptNums = [];
+  if (attempt !== undefined && attempt !== null && attempt !== '') {
+    const n = Number(attempt);
+    if (Number.isInteger(n) && n >= 1) attemptNums.push(n);
+  } else {
+    for (const ent of readdirSync(shotQcDir, { withFileTypes: true })) {
+      if (!ent.isDirectory() || !/^v\d+$/.test(ent.name)) continue;
+      attemptNums.push(Number(ent.name.slice(1)));
+    }
+    attemptNums.sort((a, b) => a - b);
+  }
+
+  for (const att of attemptNums) {
+    const rp = join(shotQcDir, `v${att}`, 'report.json');
+    if (!existsSync(rp)) continue;
+    let rep;
+    try {
+      const st = lstatSync(rp);
+      if (st.isSymbolicLink() || !st.isFile()) continue;
+      rep = JSON.parse(readFileSync(rp, 'utf8'));
+    } catch {
+      continue;
+    }
+    if (!rep || typeof rep !== 'object') continue;
+    const slotKey = `${rep.kind || 'keyframe'}|${rep.endpoint || ''}`;
+    yield { sid, att, rep, slotKey };
+  }
+}
+
+// 报告落盘后才同步提醒。与 prompts 共用版本顺序，同镜头的其他端点互不影响。
+function reconcileProgramReminders(dir, film, report) {
+  if (!film.director_session) return;
+  const { shot, attempt, pack_id: packId, program_prompts: prompts } = report;
+  const prefix = `qc-${shot}-v`;
+  const open = listNextSteps(dir).filter(s => s.step === PROGRAM_PROMPT_NEXT_STEP_NAME && s.version.startsWith(prefix));
+  if (!open.length && !prompts) return;
+  const slot = `${report.kind || 'keyframe'}|${report.endpoint || ''}`;
+  const attempts = new Set();
+  let latest;
+  for (const entry of programReports(join(dir, 'qc'), shot)) {
+    if (entry.slotKey !== slot) continue;
+    attempts.add(entry.att);
+    latest = entry;
+  }
+  if (!latest) return;
+  const receipts = [`qc/${shot}/v${latest.att}/report.json`];
+  const current = programPromptNextStepVersion(shot, latest.att, latest.rep.pack_id);
+  const pending = latest.rep.program_prompts;
+  const active = pending && !pending.resolved && latest.rep.needs_human?.includes('program');
+  for (const item of open) {
+    const match = /^(\d+)-/.exec(item.version.slice(prefix.length));
+    if (!match || !attempts.has(Number(match[1]))) continue;
+    if (item.version === current && active) continue;
+    doneNextStep(dir, { version: item.version, step: item.step, receipts, at: report.recorded_at });
+  }
+  if (active && latest.att === attempt && latest.rep.pack_id === packId) {
+    syncProgramPromptNextStep(dir, film, {
+      shotId: shot, attempt, packId, dueAt: pending.due_at, detectedAt: pending.detected_at, resolved: false, receipts,
+    });
+  }
+}
+
 function syncProgramPromptNextStep(filmDir, film, { shotId, attempt, packId, dueAt, detectedAt, resolved, closedAt, receipts = [] }) {
   const director = typeof film?.director_session === 'string' ? film.director_session.trim() : '';
   if (!director) return false;
@@ -5628,19 +5698,6 @@ function evaluateProgramPromptsForReport({ filmDir, film, shotId, attempt, key, 
   }
 
   const resolved = pending.length === 0;
-  syncProgramPromptNextStep(filmDir, film, {
-    shotId,
-    attempt,
-    packId: key.pack_id,
-    dueAt,
-    detectedAt,
-    resolved,
-    closedAt: recordedAt,
-    receipts: resolved
-      ? dispositions.map((d) => d.disposition_id)
-      : [`qc/${shotId}/v${Number(attempt)}/report.json`],
-  });
-
   return {
     defects,
     dispositions,
@@ -5905,44 +5962,10 @@ export function listPendingProgramPrompts(
     : readdirSync(qcRoot, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort();
 
   for (const sid of shotEntries) {
-    const shotQcDir = join(qcRoot, sid);
-    if (!existsSync(shotQcDir)) continue;
-    const stDir = lstatSync(shotQcDir);
-    if (stDir.isSymbolicLink() || !stDir.isDirectory()) continue;
-
-    const attemptNums = [];
-    if (attempt !== undefined && attempt !== null && attempt !== '') {
-      const n = Number(attempt);
-      if (Number.isInteger(n) && n >= 1) attemptNums.push(n);
-    } else {
-      for (const ent of readdirSync(shotQcDir, { withFileTypes: true })) {
-        if (!ent.isDirectory() || !/^v\d+$/.test(ent.name)) continue;
-        attemptNums.push(Number(ent.name.slice(1)));
-      }
-      attemptNums.sort((a, b) => a - b);
-    }
-
     const latestBySlot = new Map();
-    for (const att of attemptNums) {
-      const rp = join(shotQcDir, `v${att}`, 'report.json');
-      if (!existsSync(rp)) continue;
-      let rep;
-      try {
-        const st = lstatSync(rp);
-        if (st.isSymbolicLink() || !st.isFile()) continue;
-        rep = JSON.parse(readFileSync(rp, 'utf8'));
-      } catch {
-        continue;
-      }
-      const slotKey = `${rep.kind || 'keyframe'}|${rep.endpoint || ''}`;
-      if (attempt !== undefined && attempt !== null && attempt !== '') {
-        latestBySlot.set(`${slotKey}|${att}`, { sid, att, rep, rp });
-      } else {
-        latestBySlot.set(slotKey, { sid, att, rep, rp });
-      }
-    }
+    for (const entry of programReports(qcRoot, sid, attempt)) latestBySlot.set(entry.slotKey, entry);
     for (const entry of latestBySlot.values()) {
-      if (entry.rep?.result !== 'needs_human') continue;
+      if (!['needs_human', 'fail'].includes(entry.rep?.result)) continue;
       if (!Array.isArray(entry.rep.needs_human) || !entry.rep.needs_human.includes('program')) continue;
       candidates.push(entry);
     }
