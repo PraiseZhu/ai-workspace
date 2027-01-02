@@ -60,7 +60,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 
 # Global Rules（四端共用）
 
-网页默认 Ego Lite（读 `~/.claude/ego.md` 或 `global-rules/ego.md`，跑 `ego-browser skill`），不可用即报不换浏览器，专用 API/指定/跨浏览器测试除外。
+网页默认 Ego Lite，读 `~/AI-Agent/Claude/capabilities/source/global-rules/ego.md`，跑 `ego-browser skill`，不可用即报不换浏览器，专用 API/指定/跨浏览器测试除外。
 
 ## 做这些事之前先读
 
@@ -73,7 +73,7 @@ Claude 与 Codex 平级：业务源码在 `~/AI-Agent/Claude/projects/`，治理
 - Mivo（`xindong/cindy-mivo-plugin`）PR/服务器/打包验版/对话/画布图像视频操作：`rules-lib/mivo.md`；同步：`rules-lib/distribution.md`。
 - 工具/Git/SSH/GitHub App 身份或异常：`rules-lib/env-pitfalls.md`（新建/改 GitHub 自动化必读）。
 - 视觉创作（含转派）：`rules-lib/visual-creative.md`。
-- 代码风格 `rules-lib/code-style.md`；技能冲突 `rules-lib/skill-trigger-detail.md`；其余 `rules-lib/_index.md`（分属 `~/.claude/` 与工作台源目录）。
+- 代码风格 `rules-lib/code-style.md`；技能冲突 `rules-lib/skill-trigger-detail.md`；其余 `rules-lib/_index.md`（`~/.claude/`、`~/AI-Agent/Claude/capabilities/source/`）。
 
 ## 沟通与输出
 
