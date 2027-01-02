@@ -929,3 +929,67 @@ test('events errors never echo malformed JSON, input keys or field values', () =
     tmp.cleanup();
   }
 });
+
+test('D33 synthetic window checks five independent metrics without substituting for the SC3 replica', () => {
+  const tmp = createTempEnv('vs-metrics-d33-');
+  try {
+    const filmDir = join(tmp.root, 'film');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
+    const shotsFile = join(filmDir, 'shots.json');
+    const doc = JSON.parse(readFileSync(shotsFile, 'utf8'));
+    // 37 seconds over 63 h 09 min = 14.06 seconds/day. 11 of 28 papers are invalid.
+    doc.shots = [10, 12, 15].map((duration_sec, i) => ({ ...doc.shots[0], id: 'S0' + (i + 1), duration_sec }));
+    writeFileSync(shotsFile, JSON.stringify(doc));
+    const recorded_at = '2026-12-30T02:00:00Z';
+    let papers = 0;
+    function record(shot, attempt, hash, count) {
+      const dir = join(filmDir, 'qc', shot, 'v' + attempt);
+      mkdirSync(dir, { recursive: true });
+      const inputs = [{ file: 'frame-' + attempt + '.png', sha256: hash.repeat(64) }];
+      writeFileSync(join(dir, 'report.json'), JSON.stringify({
+        schema: 1, shot, attempt, recorded_at, inputs, kind: 'keyframe', result: 'fail',
+      }));
+      const rows = Array.from({ length: count }, (_, i) => {
+        papers += 1;
+        return JSON.stringify({
+          seq: i + 1, recorded_at, verifier_session: 'synthetic-' + papers, valid: papers > 11,
+        });
+      });
+      writeFileSync(join(dir, 'vision-records.jsonl'), rows.join('\n'));
+    }
+    // Reuse the same hash across shots, and across two attempts with different paths in S03.
+    record('S01', 1, 'a', 1);
+    record('S01', 2, 'b', 2);
+    record('S02', 1, 'a', 3);
+    record('S02', 2, 'b', 4);
+    record('S03', 1, 'a', 9);
+    record('S03', 2, 'a', 9);
+    for (const { id: shot } of doc.shots) {
+      const dir = join(filmDir, 'qc', shot, 'v3');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'report.json'), JSON.stringify({
+        schema: 1, shot, attempt: 3, recorded_at, kind: 'video', stage: 'final', result: 'pass',
+      }));
+    }
+    const res = runVs(['metrics', '--film', filmDir, '--since', '2026-12-29T20:57Z',
+      '--until', '2027-01-01T12:06Z', '--json'], tmp.env);
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    const m = JSON.parse(res.stdout);
+    assert.equal(m.baseline.passed.total_sec, 37);
+    assert.equal(m.baseline.qc_first_invalid.invalid_first, 11);
+    assert.equal(m.baseline.qc_first_invalid.total_first, 28);
+    assert.equal(m.qc_sessions_per_image.count, 5);
+    assert.equal(m.qc_sessions_per_shot.count, 3);
+    for (const [key, value, expected] of [
+      ['seconds/day', m.passed_sec_per_day, 14.1],
+      ['invalid rate', m.qc_first_invalid_rate, 0.384],
+      ['image median', m.qc_sessions_per_image.median, 3],
+      ['image max', m.qc_sessions_per_image.max, 18],
+      ['shot median', m.qc_sessions_per_shot.median, 7],
+    ]) {
+      assert.ok(Number.isFinite(value) && Math.abs(value - expected) <= expected * 0.05, key + ': ' + value);
+    }
+  } finally {
+    tmp.cleanup();
+  }
+});
