@@ -154,6 +154,12 @@ export async function run(argv, ctx = {}) {
     return EXIT_CODES.OK;
   }
   if (sub === 'canary-replay') {
+    const allowedFlags = new Set(['film', 'since', 'until', 'reset', 'json', 'help']);
+    for (const key of Object.keys(flags)) {
+      if (!allowedFlags.has(key)) {
+        throw new VsError(EXIT_CODES.ERROR, 'UNKNOWN_FLAG', `exam canary-replay 不支持参数：--${key}`);
+      }
+    }
     if (positionals.length > 0) {
       throw new VsError(
         EXIT_CODES.ERROR,

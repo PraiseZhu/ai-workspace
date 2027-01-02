@@ -2148,28 +2148,35 @@ export function retireExamItem({ suite: raw, item, reason, basis, env = process.
 export function relabelExam({ suite: suiteArg, item, reviews, env }) {
   const suite = normalizeSuiteName(suiteArg);
   const lib = resolveVideoLibraryDir({ env });
-  const manifest = readManifest(lib);
-  const s = getSuite(manifest, suite);
-  const target = s.items.find(i => i.id === item);
-  if (!target || target.status === 'quarantined' || isItemRetired(target) || !target.sha256)
-    throw new VsError(3, 'BAD_REVIEW_TARGET', '题目不存在、已封存、已撤下或没有指纹');
-  verifyItemFiles(lib, suite, { items: [target] });
   const labels = readJsonFile(reviews, '双路复标记录');
-  if (!Array.isArray(labels) || labels.length !== 2 ||
-      !routes.every(r => labels.some(l => l?.route === r)) ||
-      !independent(labels[0].model, labels[1].model) ||
-      labels.some(l => l.sha256 !== target.sha256 || typeof l.has_defect !== 'boolean' ||
-        (suite === 'hands' && typeof l.visible_roots !== 'boolean'))) {
-    throw new VsError(3, 'BAD_REVIEWS', '须有指纹一致、模型与路由独立的两份复标，手部须标明指根可辨性');
-  }
-  const quarantine = labels.some(l => l.has_defect !== target.answer?.has_defect ||
-    (suite === 'hands' && !l.visible_roots));
-  const reviewedAt = new Date().toISOString();
-  target.reviews = [...(target.reviews || []), { at: reviewedAt, labels }];
-  target.status = quarantine ? 'quarantined' : 'active';
-  writeManifest(lib, manifest);
-  syncCanaryHealthAfterRelabel(lib, suite, item, { quarantine, at: reviewedAt });
-  return { suite, item, status: target.status };
+  return withCanaryHealthLock(lib, (assertLockOwner) => {
+    const manifest = readManifest(lib);
+    const s = getSuite(manifest, suite);
+    const target = s.items.find(i => i.id === item);
+    if (!target || target.status === 'quarantined' || isItemRetired(target) || !target.sha256)
+      throw new VsError(3, 'BAD_REVIEW_TARGET', '题目不存在、已封存、已撤下或没有指纹');
+    verifyItemFiles(lib, suite, { items: [target] });
+    if (!Array.isArray(labels) || labels.length !== 2 ||
+        !routes.every(r => labels.some(l => l?.route === r)) ||
+        !independent(labels[0].model, labels[1].model) ||
+        labels.some(l => l.sha256 !== target.sha256 || typeof l.has_defect !== 'boolean' ||
+          (suite === 'hands' && typeof l.visible_roots !== 'boolean'))) {
+      throw new VsError(3, 'BAD_REVIEWS', '须有指纹一致、模型与路由独立的两份复标，手部须标明指根可辨性');
+    }
+    const hasHealthFile = existsSync(libPaths(lib).canaryHealth);
+    const health = hasHealthFile ? readCanaryHealth(lib) : null;
+    const quarantine = labels.some(l => l.has_defect !== target.answer?.has_defect ||
+      (suite === 'hands' && !l.visible_roots));
+    const reviewedAt = new Date().toISOString();
+    assertLockOwner();
+    target.reviews = [...(target.reviews || []), { at: reviewedAt, labels }];
+    target.status = quarantine ? 'quarantined' : 'active';
+    writeManifest(lib, manifest);
+    if (health) {
+      applyRelabelToCanaryHealthData(lib, health, suite, item, { quarantine, at: reviewedAt });
+    }
+    return { suite, item, status: target.status };
+  });
 }
 
 export function activeItems(s) {
@@ -2683,14 +2690,37 @@ function writeCanaryHealthAtomic(libDir, data) {
   }
 }
 
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function readLockOwner(lockDir) {
+  try {
+    const raw = readFileSync(join(lockDir, 'owner.json'), 'utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 function withCanaryHealthLock(libDir, fn) {
   const dataDir = join(libDir, 'data');
   mkdirSync(dataDir, { recursive: true });
   const lockDir = join(dataDir, '.canary-health.lock');
+  const ownerFile = join(lockDir, 'owner.json');
+  const token = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   let acquired = false;
   for (let attempt = 0; attempt < CANARY_LOCK_MAX_RETRIES; attempt += 1) {
     try {
       mkdirSync(lockDir);
+      writeFileSync(ownerFile, JSON.stringify({ pid: process.pid, token, acquired_at: new Date().toISOString() }), 'utf8');
       acquired = true;
       break;
     } catch (error) {
@@ -2698,14 +2728,22 @@ function withCanaryHealthLock(libDir, fn) {
       let stale = false;
       try {
         const st = lstatSync(lockDir);
-        stale = Date.now() - st.mtimeMs > CANARY_LOCK_STALE_MS;
+        const owner = readLockOwner(lockDir);
+        if (owner && Number.isInteger(owner.pid) && owner.pid > 0) {
+          stale = !isPidAlive(owner.pid);
+        } else {
+          stale = Date.now() - st.mtimeMs > CANARY_LOCK_STALE_MS;
+        }
       } catch (statErr) {
         if (statErr.code === 'ENOENT') continue;
         throw statErr;
       }
       if (stale) {
-        rmSync(lockDir, { recursive: true, force: true });
-        continue;
+        const ownerBeforeRemove = readLockOwner(lockDir);
+        if (!ownerBeforeRemove || !isPidAlive(ownerBeforeRemove.pid)) {
+          rmSync(lockDir, { recursive: true, force: true });
+          continue;
+        }
       }
       sleepSync(CANARY_LOCK_WAIT_MS);
     }
@@ -2713,10 +2751,19 @@ function withCanaryHealthLock(libDir, fn) {
   if (!acquired) {
     throw new VsError(EXIT_CODES.ERROR, 'CANARY_HEALTH_LOCKED', `对照题体检记录锁超时：${lockDir}`);
   }
+  const assertLockOwner = () => {
+    const current = readLockOwner(lockDir);
+    if (!current || current.token !== token) {
+      throw new VsError(EXIT_CODES.ERROR, 'CANARY_LOCK_LOST', `对照题体检记录锁已失效，取消写回：${lockDir}`);
+    }
+  };
   try {
-    return fn();
+    return fn(assertLockOwner);
   } finally {
-    rmSync(lockDir, { recursive: true, force: true });
+    const current = readLockOwner(lockDir);
+    if (current && current.token === token) {
+      rmSync(lockDir, { recursive: true, force: true });
+    }
   }
 }
 
@@ -3037,7 +3084,7 @@ export function recordCanaryObservation({
   seq,
 } = {}) {
   const libDir = explicitLibDir ? resolve(explicitLibDir) : resolveVideoLibraryDir({ env, configPath });
-  return withCanaryHealthLock(libDir, () => {
+  return withCanaryHealthLock(libDir, (assertLockOwner) => {
     const health = readCanaryHealth(libDir);
     const res = applyCanaryObservationToHealth(health, {
       suite,
@@ -3057,34 +3104,31 @@ export function recordCanaryObservation({
       seq,
     });
     if (res.recorded) {
+      assertLockOwner();
       writeCanaryHealthAtomic(libDir, health);
     }
     return res;
   });
 }
 
-function syncCanaryHealthAfterRelabel(libDir, suite, itemId, { quarantine, at }) {
-  if (!existsSync(libPaths(libDir).canaryHealth)) return;
-  withCanaryHealthLock(libDir, () => {
-    const health = readCanaryHealth(libDir);
-    const entry = health.suites?.[suite]?.items?.[itemId];
-    if (!entry) return;
-    if (quarantine) {
-      entry.status = CANARY_STATUS_QUARANTINED;
-      entry.paused_at = null;
-      entry.paused_reason = null;
-      entry.review = { action: 'quarantined', at, source: 'exam_relabel' };
-    } else {
-      entry.status = CANARY_STATUS_ACTIVE;
-      entry.paused_at = null;
-      entry.paused_reason = null;
-      entry.active_since = at;
-      entry.active_since_index = Array.isArray(entry.observations) ? entry.observations.length : 0;
-      entry.active_since_keys = dedupeCanaryObservations(entry.observations).map((o) => o.key);
-      entry.review = { action: 'resumed', at, source: 'exam_relabel' };
-    }
-    writeCanaryHealthAtomic(libDir, health);
-  });
+function applyRelabelToCanaryHealthData(libDir, health, suite, itemId, { quarantine, at }) {
+  const entry = health?.suites?.[suite]?.items?.[itemId];
+  if (!entry) return;
+  if (quarantine) {
+    entry.status = CANARY_STATUS_QUARANTINED;
+    entry.paused_at = null;
+    entry.paused_reason = null;
+    entry.review = { action: 'quarantined', at, source: 'exam_relabel' };
+  } else {
+    entry.status = CANARY_STATUS_ACTIVE;
+    entry.paused_at = null;
+    entry.paused_reason = null;
+    entry.active_since = at;
+    entry.active_since_index = Array.isArray(entry.observations) ? entry.observations.length : 0;
+    entry.active_since_keys = dedupeCanaryObservations(entry.observations).map((o) => o.key);
+    entry.review = { action: 'resumed', at, source: 'exam_relabel' };
+  }
+  writeCanaryHealthAtomic(libDir, health);
 }
 
 export function reviewCanaryItem({
@@ -3115,21 +3159,22 @@ export function reviewCanaryItem({
   const basis = typeof rawBasis === 'string' && rawBasis.trim() ? rawBasis.trim() : null;
 
   const libDir = explicitLibDir ? resolve(explicitLibDir) : resolveVideoLibraryDir({ env, configPath });
-  const manifest = readManifest(libDir);
-  const manifestSuite = getSuite(manifest, suite);
-  const target = manifestSuite.items.find((i) => i.id === itemId);
-  if (!target || isItemRetired(target)) {
-    throw new VsError(EXIT_CODES.RULE_REJECTED, 'BAD_CANARY_REVIEW_TARGET', `考卷 ${suite} 中不存在在用题 ${itemId}`);
-  }
-  if (target.answer?.has_defect !== true || target.split === 'holdout') {
-    throw new VsError(
-      EXIT_CODES.RULE_REJECTED,
-      'NOT_CANARY_ITEM',
-      `题目 ${suite}/${itemId} 不是可复核对照题（仅限非留出集缺陷对照题），普通考题请走 exam relabel`,
-    );
-  }
 
-  return withCanaryHealthLock(libDir, () => {
+  return withCanaryHealthLock(libDir, (assertLockOwner) => {
+    const manifest = readManifest(libDir);
+    const manifestSuite = getSuite(manifest, suite);
+    const target = manifestSuite.items.find((i) => i.id === itemId);
+    if (!target || isItemRetired(target)) {
+      throw new VsError(EXIT_CODES.RULE_REJECTED, 'BAD_CANARY_REVIEW_TARGET', `考卷 ${suite} 中不存在在用题 ${itemId}`);
+    }
+    if (target.answer?.has_defect !== true || target.split === 'holdout') {
+      throw new VsError(
+        EXIT_CODES.RULE_REJECTED,
+        'NOT_CANARY_ITEM',
+        `题目 ${suite}/${itemId} 不是可复核对照题（仅限非留出集缺陷对照题），普通考题请走 exam relabel`,
+      );
+    }
+
     const health = readCanaryHealth(libDir);
     if (!health.suites[suite]) health.suites[suite] = { items: {} };
     if (!health.suites[suite].items) health.suites[suite].items = {};
@@ -3145,6 +3190,7 @@ export function reviewCanaryItem({
     }
 
     const at = new Date().toISOString();
+    assertLockOwner();
     if (action === 'quarantine') {
       target.status = 'quarantined';
       writeManifest(libDir, manifest);
@@ -3233,6 +3279,43 @@ function collectFilmVisionRecords(filmDir) {
   return records;
 }
 
+function parseStrictIsoTimestamp(raw, flagName) {
+  const s = String(raw).trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?(Z|([+-])(\d{2}):(\d{2}))$/.exec(s);
+  if (!m) {
+    throw new VsError(EXIT_CODES.ERROR, 'INVALID_TIME_WINDOW', `${flagName} 时间格式无效（须为完整 ISO-8601 带时区）：${raw}`);
+  }
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    throw new VsError(EXIT_CODES.ERROR, 'INVALID_TIME_WINDOW', `${flagName} 日期时间超出合法范围：${raw}`);
+  }
+  const probe = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() + 1 !== month ||
+    probe.getUTCDate() !== day
+  ) {
+    throw new VsError(EXIT_CODES.ERROR, 'INVALID_TIME_WINDOW', `${flagName} 存在非法日历日期：${raw}`);
+  }
+  if (m[8] !== 'Z') {
+    const tzH = Number(m[10]);
+    const tzM = Number(m[11]);
+    if (tzH > 23 || tzM > 59) {
+      throw new VsError(EXIT_CODES.ERROR, 'INVALID_TIME_WINDOW', `${flagName} 时区偏移无效：${raw}`);
+    }
+  }
+  const ms = Date.parse(s);
+  if (!Number.isFinite(ms)) {
+    throw new VsError(EXIT_CODES.ERROR, 'INVALID_TIME_WINDOW', `${flagName} 时间格式无效：${raw}`);
+  }
+  return ms;
+}
+
 export function replayCanaryHealth({
   filmDir,
   libDir: explicitLibDir,
@@ -3251,16 +3334,10 @@ export function replayCanaryHealth({
   let sinceMs = null;
   let untilMs = null;
   if (since !== null && since !== undefined && String(since).trim() !== '') {
-    sinceMs = Date.parse(String(since).trim());
-    if (!Number.isFinite(sinceMs)) {
-      throw new VsError(EXIT_CODES.ERROR, 'INVALID_TIME_WINDOW', `since 时间格式无效：${since}`);
-    }
+    sinceMs = parseStrictIsoTimestamp(since, 'since');
   }
   if (until !== null && until !== undefined && String(until).trim() !== '') {
-    untilMs = Date.parse(String(until).trim());
-    if (!Number.isFinite(untilMs)) {
-      throw new VsError(EXIT_CODES.ERROR, 'INVALID_TIME_WINDOW', `until 时间格式无效：${until}`);
-    }
+    untilMs = parseStrictIsoTimestamp(until, 'until');
   }
   if (sinceMs !== null && untilMs !== null && sinceMs >= untilMs) {
     throw new VsError(EXIT_CODES.ERROR, 'INVALID_TIME_WINDOW', `since (${since}) 必须早于 until (${until})`);
@@ -3455,9 +3532,10 @@ export function replayCanaryHealth({
     const health = readCanaryHealth(libDir);
     return runReplay(health);
   }
-  return withCanaryHealthLock(libDir, () => {
+  return withCanaryHealthLock(libDir, (assertLockOwner) => {
     const health = readCanaryHealth(libDir);
     const result = runReplay(health);
+    assertLockOwner();
     writeCanaryHealthAtomic(libDir, health);
     return result;
   });

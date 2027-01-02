@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   CANARY_PAUSED_LABEL,
@@ -821,6 +821,16 @@ test('CLI 薄透传：vs.mjs exam canary-replay 支持时间窗与 --reset，exa
     const dupSince = runVs(['exam', 'canary-replay', '--film', e.filmDir, '--since', '2027-02-01T00:00:00Z', '--since', '2027-02-02T00:00:00Z', '--json'], e.env);
     assert.notEqual(dupSince.status, 0);
     assert.equal(JSON.parse(dupSince.stdout).code, 'INVALID_FLAG_VALUE');
+
+    const unknownFlag = runVs(['exam', 'canary-replay', '--film', e.filmDir, '--since', '2027-02-01T00:00:00Z', '--reset', '--dry-run', '--json'], e.env);
+    assert.notEqual(unknownFlag.status, 0);
+    assert.equal(JSON.parse(unknownFlag.stdout).code, 'UNKNOWN_FLAG');
+    assert.equal(pausedCanaryItemIds(e.libDir, 'hands').has('hands-02'), true, '未知参数 --dry-run 不得清掉已有停抽');
+
+    const rolloverDate = runVs(['exam', 'canary-replay', '--film', e.filmDir, '--since', '2027-02-30T00:00:00Z', '--reset', '--json'], e.env);
+    assert.notEqual(rolloverDate.status, 0);
+    assert.equal(JSON.parse(rolloverDate.stdout).code, 'INVALID_TIME_WINDOW');
+    assert.equal(pausedCanaryItemIds(e.libDir, 'hands').has('hands-02'), true, '非法日历日期 2027-02-30 不得清掉已有停抽');
   } finally {
     e.cleanup();
   }
@@ -1035,6 +1045,65 @@ test('审测回归：单片 --reset 保留其他片与主控恢复窗口；--res
       const partialReset = replayCanaryHealth({ filmDir: eMissingKey.filmDir, libDir: eMissingKey.libDir, reset: true });
       assert.equal(partialReset.suites.hands.by_item['hands-02'].missed, 3, '残缺 vision-records.jsonl 不得抹除未出现在文件中的已登记漏检');
       assert.equal(partialReset.suites.hands.by_item['hands-02'].paused, true, '残缺历史重放不得解除已有停抽');
+
+      // 5) 双路复标在体检文件损坏时先报错、不动 manifest，修复后可重试成功
+      const h1Item = readManifest(eMissingKey.libDir).suites.hands.items.find((i) => i.id === 'hands-01');
+      const relabelFile = join(eMissingKey.root, 'relabel-corrupt.json');
+      writeFileSync(
+        relabelFile,
+        JSON.stringify([
+          { route: 'video-qc', model: MODEL_QC, sha256: h1Item.sha256, has_defect: true, visible_roots: false },
+          { route: 'video-qc-b', model: MODEL_QC_B, sha256: h1Item.sha256, has_defect: true, visible_roots: false },
+        ]),
+      );
+      const manifestBeforeBadRelabel = readFileSync(join(eMissingKey.libDir, 'data', 'exam-manifest.json'), 'utf8');
+      const healthBeforeBadRelabel = readFileSync(join(eMissingKey.libDir, 'data', 'canary-health.json'), 'utf8');
+      writeFileSync(join(eMissingKey.libDir, 'data', 'canary-health.json'), '{broken');
+      assert.throws(() => relabelExam({ suite: 'hands', item: 'hands-01', reviews: relabelFile, env: eMissingKey.env }));
+      assert.equal(
+        readFileSync(join(eMissingKey.libDir, 'data', 'exam-manifest.json'), 'utf8'),
+        manifestBeforeBadRelabel,
+        '体检损坏时 relabelExam 不得提前改写 exam-manifest.json',
+      );
+      writeFileSync(join(eMissingKey.libDir, 'data', 'canary-health.json'), healthBeforeBadRelabel);
+      const retried = relabelExam({ suite: 'hands', item: 'hands-01', reviews: relabelFile, env: eMissingKey.env });
+      assert.equal(retried.status, 'quarantined', '修复体检文件后重试 relabelExam 应成功封存');
+
+      // 6) 体检锁校验锁主存活：存活进程持锁即使 mtime 超 30s 也不得被误判过期盗锁；死进程旧锁可正常回收
+      const lockDir = join(eMissingKey.libDir, 'data', '.canary-health.lock');
+      mkdirSync(lockDir, { recursive: true });
+      writeFileSync(join(lockDir, 'owner.json'), JSON.stringify({ pid: process.pid, token: 'live-owner', acquired_at: '2026-12-30T00:00:00.000Z' }));
+      const oldDate = new Date(Date.now() - 60_000);
+      utimesSync(lockDir, oldDate, oldDate);
+      assert.throws(
+        () =>
+          recordCanaryObservation({
+            libDir: eMissingKey.libDir,
+            suite: 'hands',
+            itemId: 'hands-02',
+            sessionId: 'lock-test-s1',
+            packId: 'lock-test-p1',
+            outcome: 'caught',
+            recordedAt: '2026-12-30T11:00:00.000Z',
+          }),
+        (err) => err?.ruleCode === 'CANARY_HEALTH_LOCKED',
+      );
+      assert.equal(existsSync(join(lockDir, 'owner.json')), true, '存活锁主的锁目录不得被盗删');
+      rmSync(lockDir, { recursive: true, force: true });
+
+      // 死进程 PID 锁可立即回收
+      mkdirSync(lockDir, { recursive: true });
+      writeFileSync(join(lockDir, 'owner.json'), JSON.stringify({ pid: 99999999, token: 'dead-owner', acquired_at: '2026-12-30T00:00:00.000Z' }));
+      const afterDeadLock = recordCanaryObservation({
+        libDir: eMissingKey.libDir,
+        suite: 'hands',
+        itemId: 'hands-02',
+        sessionId: 'dead-lock-s1',
+        packId: 'dead-lock-p1',
+        outcome: 'caught',
+        recordedAt: '2026-12-30T11:05:00.000Z',
+      });
+      assert.equal(afterDeadLock.recorded, true, '已退出进程的死锁应被安全回收');
     } finally {
       eMissingKey.cleanup();
     }
