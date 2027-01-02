@@ -10,12 +10,15 @@
 node skills/video-studio/scripts/vs.mjs replica run \
   --film <真实片子目录> \
   --plan <步骤文件.json> \
+  [--input <片外输入文件>]... \
   [--test-key] \
   [--session-id <当前会话号>] \
   [--report <报告路径>] \
   [--repo-root <仓库目录>] \
   [--json]
 ```
+
+- **`--input <片外输入文件>`（可选，可传多次）**：在跑第一步之前，将指定的片外普通文件逐个复制到复制品片子根目录内的专用输入目录 `.replica-inputs/<文件名>`，并在报告 `inputs` 数组中逐个记录原路径（`source_path`）、复制品内相对路径（`replica_path`，即 `.replica-inputs/<文件名>`）、字节数（`bytes`）和 SHA-256（`sha256`），复制品跑完后随复制品一并删除，真实目录零写入。步骤中**只能用相对路径 `.replica-inputs/<文件名>` 引用**，步骤参数的路径检查（`STEP_PATH_FORBIDDEN`）不放宽，仍禁止片外绝对路径和用 `..` 越出复制品的相对路径。若 `--input` 指向不存在的文件、目录或符号链接、出现两个同名输入文件，或输入会覆盖复制品里片子原有的 `.replica-inputs` / 同名文件，都在跑第一步之前退出非 `0`（`INVALID_INPUT` / `INPUT_NOT_FOUND` / `INPUT_NOT_FILE` / `DUPLICATE_INPUT_NAME` / `INPUT_SYMLINK_FORBIDDEN` / `INPUT_COLLISION`），复制品清净且真实目录零改动。
 
 - **快照与免停写**：运行前先在 `collectForbiddenRoots` 与四个真实目录之外的临时目录为真实片子、批准库、素材库、状态目录建立只读快照（macOS 同卷优先用系统 APFS 克隆，跨卷或不支持克隆时回退普通复制；不留指向原目录的符号链接）。复制品一律从快照复制，跑前跑后逐文件清单比对只对快照执行，因此**真实片子及其他真实目录同时在写时不再需要申请整片停写窗口**，复制品自测照样通过。若因权限、空间或目录异常无法创建快照，命令立即清理残余并退出非 `0`（错误码 `SNAPSHOT_FAILED`）且写明原因，不静默回退为要求停写。
 - **复制与计数**：macOS 通过系统 Python 3 标准库批量调用 `fclonefileat`，快照和复制品都使用这个入口。只有跨卷或文件系统明确不支持克隆才普通复制。调用失败、权限不足或空间耗尽时报错。`snapshot.method` 和 `cloned_files`、`copied_files` 只统计从源目录创建快照的文件，排除第二次从快照创建复制品的文件。
@@ -39,8 +42,8 @@ node skills/video-studio/scripts/vs.mjs replica verify \
 ```
 
 - `--film` 和 `--report` 至少传一个；只传 `--film` 时默认校验 `<VIDEO_STUDIO_STATE_DIR>/replica/films/<代号>/latest.json`。
-- **退出码 `0`**：报告通过、原始字节与 `content_sha256` 及 `.sha256` 校验文件一致（指定 `--sha256` 时亦一致）、快照与复制品及测试钥均已清理且磁盘无残留、快照清单 SHA-256（`snapshot.manifest_sha256` 与 `snapshot.after_manifest_sha256`）及各目录清单核对一致、网络调用/`agent-secret` 调用/步骤越界写均为 `0`、快照前后一致或所有差异均按判据完整归入 `host_savepoint_diffs`（`real_dir_diffs` 为空），且 `skills/video-studio/scripts` 自报告提交以来无新提交也无工作树改动。
-- **退出码 `2`**：报告缺失、未通过、改动哪怕一个字节、缺少或篡改快照清单、快照或复制品仍有残留、存在步骤越界写真实目录或非保存点差异、`host_savepoint_diffs` 校验不通过，或 `skills/video-studio/scripts` 在报告记录的提交之后有改动，均退出 `2` 并写明全部原因。
+- **退出码 `0`**：报告通过、原始字节与 `content_sha256` 及 `.sha256` 校验文件一致（指定 `--sha256` 时亦一致）、快照与复制品及测试钥均已清理且磁盘无残留、快照清单 SHA-256（`snapshot.manifest_sha256` 与 `snapshot.after_manifest_sha256`）及各目录清单核对一致、输入清单 `inputs` 每项字段（`source_path`、`replica_path`、`bytes`、`sha256`）完整有效、网络调用/`agent-secret` 调用/步骤越界写均为 `0`、快照前后一致或所有差异均按判据完整归入 `host_savepoint_diffs`（`real_dir_diffs` 为空），且 `skills/video-studio/scripts` 自报告提交以来无新提交也无工作树改动。
+- **退出码 `2`**：报告缺失、未通过、改动哪怕一个字节、缺少或篡改快照清单、输入记录 `inputs` 缺路径/字节数/SHA-256 或越界、快照或复制品仍有残留、存在步骤越界写真实目录或非保存点差异、`host_savepoint_diffs` 校验不通过，或 `skills/video-studio/scripts` 在报告记录的提交之后有改动，均退出 `2` 并写明全部原因。
 
 ## Cindy 保存点单列判据（`host_savepoint_diffs`）
 
@@ -120,6 +123,7 @@ JSON 对象（包含 `steps` 数组）或直接为步骤数组：
   - `film`：`codename`、`film_dir`、`film_json_sha256`、`legacy_migrated`、`orders_before_lines`、`orders_after_lines`、`orders_added_lines`
   - `scripts`：`path`（`skills/video-studio/scripts`）、`commit`（40 位提交哈希）、`tree_sha256`、`file_count`
   - `plan`：`name`、`path`、`sha256`、`step_count`
+  - `inputs[]`：通过 `--input` 复制进复制品 `.replica-inputs/<文件名>` 的片外输入清单（未传 `--input` 时为空数组 `[]`）；每项含 `source_path`（原文件路径）、`replica_path`（复制品内相对路径 `.replica-inputs/<文件名>`）、`bytes`（字节数）与 `sha256`（64 位小写 SHA-256 指纹），`replica verify` 会核对每项字段完整与格式有效
   - `snapshot`：`path`、`method`（`cow-clone` / `cow-clone+copy` / `copy` / `empty`）、`outside_forbidden_roots`、`cleaned_up`、`manifest_sha256`、`after_manifest_sha256`、`cloned_files`、`copied_files`、`roots`（`film`、`approvals`、`library`、`state` 各快照目录的源路径、快照路径、存在性、文件数与清单 SHA-256）
   - `copy`：`path`、`source`（`snapshot`）、`outside_forbidden_roots`、`forbidden_roots_checked`、`cleaned_up`
   - `test_key`：`enabled`、`key_fingerprint`、`pub_path`、`resigned_count`、`resigned_files`、`cleaned_up`
