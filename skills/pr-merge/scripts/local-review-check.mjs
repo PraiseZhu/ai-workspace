@@ -680,9 +680,12 @@ function workerReport(db, id, role, head, receipts, routeContext) {
     digest.current_route = { ...actual, provider_id: providerId, effort }
     receipts = { ...receipts, 'reviewer-digest': JSON.stringify(digest) }
   }
-  const raws = role === 'reviewer' ? [receipts['author-digest'], ...receipts.extraAuthors] : [receipts['author-digest']]
-  const source = JSON.stringify(raws.map(raw => verifySource(db, worker,
-    { ...receipts, 'author-digest': raw }, checkedRoute, position, parseToolResultPayload)))
+  const authors = [receipts['author-digest'], ...receipts.extraAuthors]
+  const raws = role === 'reviewer' ? authors : authors.slice(0, 1)
+  const verified = raws.map(raw => verifySource(db, worker,
+    { ...receipts, authors, 'author-digest': raw }, checkedRoute, position, parseToolResultPayload))
+  if (role === 'reviewer') routeContext.origins = verified.map(entry => entry.origin)
+  const source = JSON.stringify(verified)
   return { sessions: [local, remote].filter(Boolean), route, source, lead }
 }
 
@@ -974,6 +977,7 @@ export async function main(argv = process.argv.slice(2), {
     status: 'completed', conclusion: 'success', external_id: 'tier=' + tier,
     output: { title: '本地审查通过：' + tier, summary: [
       marker + JSON.stringify(evidence), 'head: ' + head, '单审: success', tester ? 'e2e: success' : 'e2e: 无需独立测试',
+      ...routeContext.origins.map((origin, index) => `作者 #${index + 1}：${origin}`),
       ...routeLines, ...commands, 'P0: 0 / P1: 0 / P2: 0',
     ].join('\n') },
   }
