@@ -3272,23 +3272,23 @@ export function replayCanaryHealth({
   const packIdsInFilm = new Set(keysByPack.keys());
 
   const resetFilmScopeInHealth = (health) => {
-    const belongsToTargetFilm = (obs) => {
+    const belongsToReconstructableTargetFilmPack = (obs) => {
       if (!obs || typeof obs !== 'object') return true;
-      if (typeof obs.film === 'string' && obs.film.trim()) {
-        return targetFilm !== null && obs.film.trim() === targetFilm;
+      if (typeof obs.film === 'string' && obs.film.trim() && (targetFilm === null || obs.film.trim() !== targetFilm)) {
+        return false;
       }
-      return Boolean(obs.pack_id && packIdsInFilm.has(obs.pack_id));
+      return typeof obs.pack_id === 'string' && packIdsInFilm.has(obs.pack_id);
     };
 
-    for (const [suiteName, suiteEntry] of Object.entries(health.suites || {})) {
+    for (const [, suiteEntry] of Object.entries(health.suites || {})) {
       const itemsObj = suiteEntry?.items;
       if (!itemsObj || typeof itemsObj !== 'object') continue;
       for (const [itemId, entry] of Object.entries(itemsObj)) {
         if (!entry || typeof entry !== 'object') continue;
         const prevObs = Array.isArray(entry.observations) ? entry.observations : [];
-        const keptObs = prevObs.filter((obs) => !belongsToTargetFilm(obs));
+        const keptObs = prevObs.filter((obs) => !belongsToReconstructableTargetFilmPack(obs));
         const prevUnattr = Array.isArray(entry.unattributed_observations) ? entry.unattributed_observations : [];
-        const keptUnattr = prevUnattr.filter((u) => !belongsToTargetFilm(u));
+        const keptUnattr = prevUnattr.filter((u) => !belongsToReconstructableTargetFilmPack(u));
 
         entry.observations = keptObs;
         entry.unattributed_observations = keptUnattr;

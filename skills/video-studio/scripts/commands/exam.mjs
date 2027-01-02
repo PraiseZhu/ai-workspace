@@ -36,6 +36,23 @@ function parseOptionalBooleanFlag(flags, name) {
   throw new VsError(EXIT_CODES.ERROR, 'INVALID_FLAG_VALUE', `--${name} 只接受 true 或 false`);
 }
 
+function singleStringFlag(flags, name, sub, { required = false } = {}) {
+  if (!(name in flags)) {
+    if (required) {
+      throw new VsError(EXIT_CODES.ERROR, 'MISSING_FLAG_VALUE', `exam ${sub} 需要 --${name}`);
+    }
+    return null;
+  }
+  const v = flags[name];
+  if (Array.isArray(v)) {
+    throw new VsError(EXIT_CODES.ERROR, 'INVALID_FLAG_VALUE', `exam ${sub} 的 --${name} 不可重复传参`);
+  }
+  if (typeof v !== 'string' || !v.trim()) {
+    throw new VsError(EXIT_CODES.ERROR, 'MISSING_FLAG_VALUE', `exam ${sub} 需要 --${name}`);
+  }
+  return v.trim();
+}
+
 function emit(ctx, flags, data, line) {
   if (flags.json || ctx.json) process.stdout.write(`${JSON.stringify(data, null, 2)}\n`);
   else process.stdout.write(`${line}\n`);
@@ -47,7 +64,7 @@ export async function run(argv, ctx = {}) {
     process.stdout.write(`${usage}\n`);
     return EXIT_CODES.OK;
   }
-  const { flags } = parseCliArgs(rest, { booleanFlags: ['json', 'help', 'reset'] });
+  const { flags, positionals } = parseCliArgs(rest, { booleanFlags: ['json', 'help', 'reset'] });
   if (flags.help) {
     process.stdout.write(`${usage}\n`);
     return EXIT_CODES.OK;
@@ -137,14 +154,23 @@ export async function run(argv, ctx = {}) {
     return EXIT_CODES.OK;
   }
   if (sub === 'canary-replay') {
-    need(flags, ['film'], sub);
-    if ('since' in flags) need(flags, ['since'], sub);
-    if ('until' in flags) need(flags, ['until'], sub);
+    if (positionals.length > 0) {
+      throw new VsError(
+        EXIT_CODES.ERROR,
+        'INVALID_FLAG_VALUE',
+        `exam canary-replay 不接受多余位置参数：${positionals.join(' ')}（布尔开关请写 --reset 或 --reset=true|false）`,
+      );
+    }
+    const filmDir = singleStringFlag(flags, 'film', sub, { required: true });
+    const since = singleStringFlag(flags, 'since', sub, { required: false });
+    const until = singleStringFlag(flags, 'until', sub, { required: false });
+    const reset = parseOptionalBooleanFlag(flags, 'reset');
+    if ('json' in flags) parseOptionalBooleanFlag(flags, 'json');
     const res = replayCanaryHealth({
-      filmDir: flags.film,
-      since: typeof flags.since === 'string' ? flags.since : null,
-      until: typeof flags.until === 'string' ? flags.until : null,
-      reset: parseOptionalBooleanFlag(flags, 'reset'),
+      filmDir,
+      since,
+      until,
+      reset,
       env,
     });
     const lines = [
