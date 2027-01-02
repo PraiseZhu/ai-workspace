@@ -1057,3 +1057,39 @@ test('program blocks require a pending prompt and use the exact deadline before 
     tmp.cleanup();
   }
 });
+
+test('default throughput counts UTC production dates independently of event imports', () => {
+  const tmp = createTempEnv('vs-metrics-days-');
+  try {
+    const filmDir = join(tmp.root, 'film');
+    cpSync(join(FIXTURES_DIR, 'film-sample'), filmDir, { recursive: true });
+    const shotsFile = join(filmDir, 'shots.json');
+    const doc = JSON.parse(readFileSync(shotsFile, 'utf8'));
+    for (const shot of doc.shots) shot.duration_sec = 10;
+    writeFileSync(shotsFile, JSON.stringify(doc));
+    function pass(shot, recorded_at) {
+      const dir = join(filmDir, 'qc', shot, 'v1');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'report.json'), JSON.stringify({
+        schema: 1, shot, attempt: 1, kind: 'video', stage: 'final', result: 'pass', recorded_at, defects: [],
+      }));
+    }
+    function throughput(...args) {
+      const res = runVs(['metrics', '--film', filmDir, '--json', ...args], tmp.env);
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+      const m = JSON.parse(res.stdout);
+      return [m.window.days, m.passed_sec_per_day];
+    }
+    pass('S06', '2026-12-30T23:59:58Z');
+    pass('S07', '2026-12-30T23:59:59Z');
+    const file = join(tmp.root, 'events.jsonl');
+    writeFileSync(file, JSON.stringify({ at: '2026-12-01T12:00Z', kind: 'turn' }));
+    assert.deepEqual(throughput(), [1, 20]);
+    assert.deepEqual(throughput('--events', file), [1, 20]);
+    assert.deepEqual(throughput('--since', '2026-12-30T12:00Z', '--until', '2026-12-31T00:00Z'), [0.5, 40]);
+    pass('S07', '2026-12-31T00:00:00Z');
+    assert.deepEqual(throughput(), [2, 10]);
+  } finally {
+    tmp.cleanup();
+  }
+});

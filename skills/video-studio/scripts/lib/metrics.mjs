@@ -559,12 +559,6 @@ function computeBaselineMetrics({
     const oms = orderRecordTimestampMs(rec);
     if (oms !== null && inWindowMs(oms)) observedMs.push(oms);
   }
-  if (events) {
-    for (const ev of events) {
-      if (inWindowMs(ev.ms)) observedMs.push(ev.ms);
-    }
-  }
-
   let windowDaysRaw = 0;
   if (sinceMs !== null && untilMs !== null) {
     windowDaysRaw = (untilMs - sinceMs) / MS_PER_DAY;
@@ -578,7 +572,8 @@ function computeBaselineMetrics({
   } else if (observedMs.length > 0) {
     const minMs = Math.min(...observedMs);
     const maxMs = Math.max(...observedMs);
-    windowDaysRaw = maxMs > minMs ? (maxMs - minMs) / MS_PER_DAY : 1;
+    // Without explicit bounds, count both UTC dates, including any days between them.
+    windowDaysRaw = Math.floor(maxMs / MS_PER_DAY) - Math.floor(minMs / MS_PER_DAY) + 1;
   }
 
   // 1) 每天通过验收片长（每镜在窗口内首次 kind=video, stage=final, result=pass）
