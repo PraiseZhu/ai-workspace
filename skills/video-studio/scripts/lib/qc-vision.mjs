@@ -5483,7 +5483,8 @@ function programPromptNextStepVersion(shotId, attempt, packId) {
 }
 
 function isInterimReport(report) {
-  return report.result === 'pending' || report.result === 'invalid';
+  // 连续无效答卷会转交人工处理，但仍未产生可取代程序待办的有效结论。
+  return report.valid === false || report.result === 'pending' || report.result === 'invalid';
 }
 
 function* programReports(qcRoot, sid, attempt) {

@@ -1040,12 +1040,19 @@ test('SC4: 同包无效答卷保留未处置提示和最初到期时间', (t) =>
     const bad = perfectVision(ctx.key);
     bad.items[0].code = 'wrong';
     writeFileSync(answer, JSON.stringify(bad));
-    const res = runVs(['qc', 'record', '--film', filmDir, '--shot', 'S07', '--attempt', '1',
+    const recordBad = () => runVs(['qc', 'record', '--film', filmDir, '--shot', 'S07', '--attempt', '1',
       '--vision', answer, '--verifier-model', VERIFIER, '--route', 'video-qc', '--json'], env);
-    assert.notEqual(res.status, 0);
+    assert.notEqual(recordBad().status, 0);
     assert.equal(readJson(join(ctx.progDir, 'report.json')).result, 'invalid');
     const overdue = () => listPendingProgramPrompts(filmDir, { env, at: due, overdueOnly: true });
     assert.equal(overdue().pending_count, 1);
+    assert.equal(listNextSteps(filmDir).find(s => s.step === '处置程序提示')?.due_at, due);
+    assert.notEqual(recordBad().status, 0);
+    const repeated = readJson(join(ctx.progDir, 'report.json'));
+    assert.equal(repeated.result, 'needs_human');
+    assert.deepEqual(repeated.needs_human, ['vision_report']);
+    assert.equal(repeated.valid, false);
+    assert.equal(overdue().overdue_count, 1);
     assert.equal(listNextSteps(filmDir).find(s => s.step === '处置程序提示')?.due_at, due);
     const recovered = ctx.recordAllRoutes();
     assert.equal(recovered.result, 'needs_human');
